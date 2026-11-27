@@ -19,7 +19,7 @@
 # Program periods are defined by their start and stop times, program index,
 # and program cycle number. Program cycle is the occurrence number starting
 # at 1 of recurring program. Non recurring programs have a single period
-# with cycle number 1. Station periods are defined by their start and stop times,
+# with cycle number 0. Station periods are defined by their start and stop times,
 # station index, program index, and cycle number. The scheduler uses these sorted
 # periods lists to determine when to activate or deactivate stations based on the
 # defined periods.
@@ -30,11 +30,15 @@
 # thread safety when adding, removing, or updating schedules. These lists
 # and the lock are local variables to this module and should not be accessed
 # outside of this module.
-# 
+#
+
+from __future__ import annotations  # Enables Python 3.10+ syntax in Python 3.9
 
 # standard library imports
+import sys
 import time
-from datetime import datetime, timedelta
+from bisect import bisect_right, insort
+from datetime import date, datetime, timedelta, tzinfo
 from datetime import time as d_time
 from operator import itemgetter
 from threading import RLock
@@ -51,26 +55,20 @@ from helpers import (
 )
 
 #############################
-# Global variables
-#
-
-local_tz = datetime.now().astimezone().tzinfo
-
-
-#############################
 # Local variables
 #
 
-# program and station schedule lists
 _prog_sched_list = []
+"""Staged program schedule list = [ [start_s, stop_s, pid, cycle] ]"""
+
 _station_sched_list = []
+"""Staged station schedule list = [ [start_s, stop_s, sid, pnum, cycle] ]"""
 
-# Next time for the program or station scheduler to run
 _prog_station_sched_next_time = None
+"""Next epoch time for the program or station scheduler to run"""
 
-# Lock for synchronizing access to the program and station schedule lists
 _prog_station_sched_lock = RLock()
-
+"""Lock for synchronizing access to the program and station schedule lists"""
 
 ##############################
 # Local helper functions
@@ -78,23 +76,23 @@ _prog_station_sched_lock = RLock()
 # TODO: Some functions could be moved to helpers.py for reusability.
 
 
-def prog_data_match_day(prog: dict, daytime_s: int) -> bool:
+def prog_data_match_day(prog: dict, match_day: date) -> bool:
     """
-    Test if a program is set to run on a specific calendar date in seconds
+    Test if a program is set to run on a specific calendar date
     """
-    daytime_t = time.localtime(daytime_s)  # time as time struct.
+    match_day_t = match_day.timetuple()
     if prog["type"] == "interval":
         if (days_since_epoch() % prog["interval_base_day"]) != prog["day_mask"]:
             return False
     else:  # Weekday program
-        if not prog["day_mask"] - 128 & 1 << daytime_t.tm_wday:
+        if not prog["day_mask"] - 128 & 1 << match_day_t.tm_wday:
             return False
-        if prog["type"] == "evendays" and daytime_t.tm_mday % 2 != 0:
+        if prog["type"] == "evendays" and match_day_t.tm_mday % 2 != 0:
             return False
         if prog["type"] == "odddays" and (
-            daytime_t.tm_mday == 31
-            or (daytime_t.tm_mon == 2 and daytime_t.tm_mday == 29)
-            or daytime_t.tm_mday % 2 != 1
+            match_day_t.tm_mday == 31
+            or (match_day_t.tm_mon == 2 and match_day_t.tm_mday == 29)
+            or match_day_t.tm_mday % 2 != 1
         ):
             return False
     return True
@@ -119,7 +117,7 @@ def prog_cycle_duration(prog: dict) -> int:
             return prog["duration_sec"][0]
 
 
-def running_station_program_is_running(pid: int) -> bool:
+def prog_in_run_schedule(pid: int) -> bool:
     """
     Returns True if a program (pid) is in the running schedule (gv.rs[]).
     """
@@ -130,12 +128,11 @@ def running_station_program_is_running(pid: int) -> bool:
     return False
 
 
-def date_str(date: int) -> str:
+def date_str(date_ts: int, tz: tzinfo = gv.tz_info) -> str:
     """
-    Convert timestamp (sec since epoch) to date and time string YYY:MM:DD HH:MM:SS
-    Date and time use system local timezone (local_tz)
+    Convert timestamp (sec since UTC epoch) to local ISO date and time string with UTC offset
     """
-    return datetime.fromtimestamp(date, tz=local_tz).strftime("%Y:%m:%d %H:%M:%S")
+    return datetime.fromtimestamp(date_ts, tz=tz).isoformat()
 
 
 def dur_str(dur: int) -> str:
@@ -205,170 +202,298 @@ def station_sched_list_to_file(filename: str) -> None:
 
 
 # ###########################
-# Signal events receiver functions
+# Period to Epoch conversion with Daylight Saving Time transition correction
+# and helpers functions
+#
+
+def _offset_s(epoch_s: int, tz: tzinfo) -> int:
+    """UTC offset in seconds of tz at the given UTC epoch second."""
+    return int(
+        (
+            datetime.fromtimestamp(epoch_s, tz).utcoffset() or timedelta(0)
+        ).total_seconds()
+    )
+
+
+_transition_cache: dict[tzinfo, list[tuple[int, int, int]]] = {}
+"""
+Non persistent sorted list of Time Zone related (transition epoch, offset before, offset after).
+The transition epoch is the first second with the new offset.
+Only forward transitions are cached, about one per time zone per year.
+"""
+
+
+def _find_transition(lo: int, hi: int, offset_s: int, tz: tzinfo) -> tuple[int, int]:
+    """
+    First UTC offset transition of tz in (lo, hi], given offset(lo) == offset_s and offset(hi) != offset_s.
+    Returns (transition epoch: first second with the new offset, new offset in seconds).
+    The transition is taken from the cache if a known transition from offset_s lies in
+    the interval, otherwise it is located by bisection to the second and added to the cache.
+    The cache assumes a single transition in the interval.
+    """
+    known = _transition_cache.setdefault(tz, [])
+    i = bisect_right(
+        known, (lo, sys.maxsize, sys.maxsize)
+    )  # first known transition after lo
+    if i < len(known) and known[i][0] <= hi and known[i][1] == offset_s:
+        return known[i][0], known[i][2]
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if _offset_s(mid, tz) == offset_s:
+            lo = mid
+        else:
+            hi = mid
+    new_offset_s = _offset_s(hi, tz)
+    insort(known, (hi, offset_s, new_offset_s))
+    return hi, new_offset_s
+
+
+def period_datetime_to_epoch(
+    start_dt: datetime, duration_s: int, dst_correction: bool = True
+) -> tuple[int, int]:
+    """
+    Get program start and stop UTC epoch seconds for a period starting at a timezone aware date and time.
+    - start_dt: beginning of the period as a datetime with timezone (start_dt.tzinfo), microseconds are ignored.
+      The wall clock can be inside a skipped range (forward DST transition), see below.
+    - duration_s: duration of the period in seconds, can exceed one day. A negative value is handled as 0.
+    Returns a tuple containing the period start and stop converted to UTC epoch seconds [start_s, stop_s].
+    Raises ValueError if start_dt has no timezone.
+
+    With dst_correction enabled:
+    - forward UTC offset change (jump) between the start and the stop epoch:
+      the stop epoch is reduced by the overlap between the wall clock period [start, start + duration) and the
+      skipped wall clock range [jump start wall clock, jump end wall clock), so the period never ends later than the
+      requested stop wall clock, and a period ending inside the skipped range ends at the transition.
+    - forward UTC offset change (jump) with a start wall clock inside the skipped range:
+      the start wall clock does not exist; with dst_correction enabled the start epoch is the
+      end of the skipped range (the transition epoch) and the duration is reduced by the overlap with the skipped range
+      (a period ending inside the skipped range has start == stop).
+    - other cases including backward DST transitions, the period duration is unchanged.
+    """
+    tz = start_dt.tzinfo
+    if tz is None:
+        raise ValueError("start_dt must be a datetime with timezone")
+    start_dt = start_dt.replace(microsecond=0)
+    start_s = int(start_dt.timestamp())
+    duration_s = max(duration_s, 0)  # Duration can't be negative
+
+    if not dst_correction:
+        return (start_s, start_s + duration_s)
+
+    start_offset_s = _offset_s(start_s, tz)
+
+    if datetime.fromtimestamp(start_s, tz).replace(tzinfo=None) != start_dt.replace(
+        tzinfo=None
+    ):
+        # Forward transition with start wall clock in the skipped range
+        start_pre_offset_s = int(start_dt.utcoffset().total_seconds())  # type: ignore[union-attr]
+        transition_s, _ = _find_transition(
+            start_s - (start_offset_s - start_pre_offset_s),
+            start_s,
+            start_pre_offset_s,
+            tz,
+        )
+        transition_end_wall_s = transition_s + start_offset_s
+        start_wall_s = start_s + start_pre_offset_s
+        duration_s -= min(duration_s, transition_end_wall_s - start_wall_s)
+        start_s = transition_s
+
+    stop_s = start_s + duration_s
+    stop_offset_s = _offset_s(stop_s, tz)
+    if stop_offset_s <= start_offset_s:  # no transition, or backward transition
+        return (start_s, stop_s)
+
+    # Forward transition: adjust stop epoch to avoid ending later than the requested stop wall clock
+    transition_s, new_offset_s = _find_transition(start_s, stop_s, start_offset_s, tz)
+    start_wall_s = start_s + start_offset_s
+    stop_wall_s = start_wall_s + duration_s
+    transition_start_wall_s = transition_s + start_offset_s
+    transition_end_wall_s = transition_s + new_offset_s
+    overlap_s = max(
+        0,
+        min(stop_wall_s, transition_end_wall_s)
+        - max(start_wall_s, transition_start_wall_s),
+    )
+
+    return (start_s, stop_s - overlap_s)
+
+
+# ###########################
+# Signal events producers functions
 #
 
 
-def prog_sched_on_new_day(name: str) -> None:
+_program_schedule_change = signal("program_schedule_change")
+def _report_program_schedule_change():
+    """
+    Send blinker signal indicating that a new program schedule has been created.
+    """
+    _program_schedule_change.send()
+
+
+# ###########################
+# Signal events receivers functions
+#
+
+def _prog_sched_on_new_day(name: str) -> None:
     """
     Re-schedule all programs on new day or system (re)start.
     """
-    prog_station_sched_stop()
-    prog_sched_add_program()
-    # Debug
-    # filename = f"./data/prog_sched_{datetime.now(tz=local_tz).strftime('%Y-%m-%d_%H-%M-%S')}.csv"
-    # prog_sched_save_to_file(filename)
-    prog_station_sched_restart()
+    _prog_station_sched_stop()
+    _prog_sched_add_program()
+    _prog_station_sched_restart()
+    _report_program_schedule_change()
+
+_sch_new_day = signal("new_day")
+_sch_new_day.connect(_prog_sched_on_new_day)
 
 
-sch_new_day = signal("new_day")
-sch_new_day.connect(prog_sched_on_new_day)
-
-
-def prog_sched_on_program_added(name: str, pid: int) -> None:
+def _prog_sched_on_program_added(name: str, pid: int) -> None:
     """
     Re-schedule on program added.
     """
-    prog_station_sched_stop()
-    prog_sched_add_program(pid)
-    prog_station_sched_start()
+    _prog_station_sched_stop()
+    _prog_sched_add_program(pid)
+    _prog_station_sched_start()
+    _report_program_schedule_change()
+
+_sch_program_added = signal("program_added")
+_sch_program_added.connect(_prog_sched_on_program_added)
 
 
-sch_program_added = signal("program_added")
-sch_program_added.connect(prog_sched_on_program_added)
-
-
-def prog_sched_on_program_change(name: str, pid: int) -> None:
+def _prog_sched_on_program_change(name: str, pid: int) -> None:
     """
     Re-schedule on program change.
     """
-    prog_station_sched_stop()
-    prog_sched_remove_program(pid)
-    prog_sched_add_program(pid)
-    prog_station_sched_start()
+    _prog_station_sched_stop()
+    _prog_sched_remove_program(pid)
+    _prog_sched_add_program(pid)
+    _prog_station_sched_start()
+    _report_program_schedule_change()
+
+_sch_program_change = signal("program_change")
+_sch_program_change.connect(_prog_sched_on_program_change)
 
 
-sch_program_change = signal("program_change")
-sch_program_change.connect(prog_sched_on_program_change)
-
-
-def prog_sched_on_program_deleted(name: str, pid: int) -> None:
+def _prog_sched_on_program_deleted(name: str, pid: int) -> None:
     """
     Re-schedule on program deleted.
     """
-    prog_station_sched_stop()
+    _prog_station_sched_stop()
     # multiple program pid could have changed - forced to update all program schedules with new pid
-    prog_sched_remove_program()
-    prog_sched_add_program()
+    _prog_sched_remove_program()
+    _prog_sched_add_program()
 
-    prog_station_sched_start()
+    _prog_station_sched_start()
+    _report_program_schedule_change()
+
+_sch_program_deleted = signal("program_deleted")
+_sch_program_deleted.connect(_prog_sched_on_program_deleted)
 
 
-sch_program_deleted = signal("program_deleted")
-sch_program_deleted.connect(prog_sched_on_program_deleted)
-
-
-def prog_sched_on_program_deleted_all(name: str) -> None:
+def _prog_sched_on_program_deleted_all(name: str) -> None:
     """
     Re-schedule on all program deleted.
     """
-    prog_station_sched_stop()
-    prog_and_station_sched_remove_running_program()
+    _prog_station_sched_stop()
+    _prog_and_station_sched_remove_running_program()
+    _report_program_schedule_change()
+
+_sch_program_deleted = signal("program_deleted_all")
+_sch_program_deleted.connect(_prog_sched_on_program_deleted_all)
 
 
-sch_program_deleted = signal("program_deleted_all")
-sch_program_deleted.connect(prog_sched_on_program_deleted_all)
-
-
-def prog_sched_on_program_toggled(name: str, pid: int, state: bool) -> None:
+def _prog_sched_on_program_toggled(name: str, pid: int, state: bool) -> None:
     """
     Re-schedule on program toggled (enabled / disabled).
     """
-    prog_station_sched_stop()
+    _prog_station_sched_stop()
     if state:
-        prog_sched_add_program(pid)  # Enabled
+        _prog_sched_add_program(pid)  # Enabled
     else:
-        prog_sched_remove_program(pid)  # Disabled
-    prog_station_sched_start()
+        _prog_sched_remove_program(pid)  # Disabled
+    _prog_station_sched_start()
+    _report_program_schedule_change()
+
+_sch_program_toggled = signal("program_toggled")
+_sch_program_toggled.connect(_prog_sched_on_program_toggled)
 
 
-sch_program_toggled = signal("program_toggled")
-sch_program_toggled.connect(prog_sched_on_program_toggled)
-
-
-def prog_sched_on_value_change(name, values=None, **kw):
+def _prog_sched_on_value_change(name, values, **kw):
     """
     System Value Change (Main Webpage Settings)
     """
     if "en" in values:
         if values["en"]:  # System enabled
-            prog_station_sched_stop()
-            prog_sched_add_program()
-            prog_station_sched_start()
+            _prog_station_sched_stop()
+            _prog_sched_add_program()
+            _prog_station_sched_start()
         else:  # System disabled
-            prog_station_sched_stop()
-            prog_sched_remove_program()
+            _prog_station_sched_stop()
+            _prog_sched_remove_program()
+        _report_program_schedule_change()
         return
     if "mm" in values:
         if values["mm"]:  # Manual Mode
-            prog_station_sched_stop()
-            prog_sched_remove_program()
+            _prog_station_sched_stop()
+            _prog_sched_remove_program()
         else:  # Auto mode
-            prog_station_sched_stop()
-            prog_sched_add_program()
-            prog_station_sched_start()
+            _prog_station_sched_stop()
+            _prog_sched_add_program()
+            _prog_station_sched_start()
+        _report_program_schedule_change()
         return
 
     if "wl" in values:  # Water Level
-        prog_station_sched_stop()
-        prog_sched_remove_program()
-        prog_sched_add_program()
-        prog_station_sched_start()
+        _prog_station_sched_stop()
+        _prog_sched_remove_program()
+        _prog_sched_add_program()
+        _prog_station_sched_start()
+        _report_program_schedule_change()
         return
 
+_sch_value_change = signal("value_change")
+_sch_value_change.connect(_prog_sched_on_value_change)
 
-sch_value_change = signal("value_change")
-sch_value_change.connect(prog_sched_on_value_change)
 
-
-def prog_sched_rain_delay_change(name, **kw):
+def _prog_sched_rain_delay_change(name, **kw):
     """
     Rain delay timer changed (Main Webpage Settings)
     """
     if gv.sd["rd"]:  # Stop when rain delay is active
-        prog_station_sched_stop()
-        prog_sched_remove_program()
+        _prog_station_sched_stop()
+        _prog_sched_remove_program()
     else:  # Restart when rain delay is cleared
-        prog_station_sched_stop()
-        prog_sched_add_program()
-        prog_station_sched_start()
+        _prog_station_sched_stop()
+        _prog_sched_add_program()
+        _prog_station_sched_start()
+    _report_program_schedule_change()
+
+_sch_rain_delay_change = signal("rain_delay_change")
+_sch_rain_delay_change.connect(_prog_sched_rain_delay_change)
 
 
-sch_rain_delay_change = signal("rain_delay_change")
-sch_rain_delay_change.connect(prog_sched_rain_delay_change)
-
-
-def prog_sched_system_option_change(name, **kw):
+def _prog_sched_system_option_change(name, **kw):
     """
     System options changed
     """
-    prog_station_sched_stop()
-    prog_sched_add_program()
-    prog_station_sched_start()
+    _prog_station_sched_stop()
+    _prog_sched_add_program()
+    _prog_station_sched_start()
+    _report_program_schedule_change()
 
-
-sch_system_option_change = signal("option_change")
-sch_system_option_change.connect(prog_sched_system_option_change)
+_sch_system_option_change = signal("option_change")
+_sch_system_option_change.connect(_prog_sched_system_option_change)
 
 
 ##############################
-# Program and Station Schedule Functions
+# Local Program and Station Schedule Functions
 #
 
 
-def prog_station_sched_start() -> None:
+def _prog_station_sched_start() -> None:
     """
-    Start the scheduler in a separate thread so it doesn't block our main code
+    Start trigger for the scheduler running in a separate thread
     """
     global _prog_station_sched_next_time
 
@@ -378,9 +503,9 @@ def prog_station_sched_start() -> None:
         _prog_station_sched_next_time = 0
 
 
-def prog_station_sched_stop() -> None:
+def _prog_station_sched_stop() -> None:
     """
-    Stop the scheduler thread and cancel any scheduled events
+    Stop the scheduler execution and cancel any scheduled events
     """
 
     global _prog_station_sched_next_time
@@ -391,30 +516,32 @@ def prog_station_sched_stop() -> None:
         _prog_station_sched_next_time = None
 
 
-def prog_station_sched_restart() -> None:
+def _prog_station_sched_restart() -> None:
     """
     Restart the scheduler to process any pending events immediately.
     This function is called when a program is added, changed, or deleted.
     """
-    prog_station_sched_stop()  # Stop the scheduler and cancel any scheduled events
-    prog_station_sched_start()  # Start the scheduler in a separate thread
+    _prog_station_sched_stop()  # Stop the scheduler and cancel any scheduled events
+    _prog_station_sched_start()  # Start the scheduler in a separate thread
 
 
-def prog_data_to_prog_sched(
-    pid: int, start_s: int | None = None, _get_previous_day: bool = False
+def _prog_data_to_prog_sched(
+    pid: int,
+    start_s: int | None = None,
+    _get_previous_day: bool = False,
+    tz: tzinfo = gv.tz_info,
 ) -> list:
     """
     Get program's list of running and upcoming period(s) for a specific day and time until next midnight.
     Program can have a single period, or multiple periods for recurring program (one per cycle).
-    If _get_previous_day is True, will search for the latest period starting in the previous day and still running.
+    If _get_previous_day is True, will search for the program periods started in the previous day and still running.
     When start_s is None, current date and time is used.
 
-    Returns periods list = [ [start_time_s, stop_time_s, pid, cycle], ... ]
-    - start_time_s and stop_time_s: timestamps in seconds since epoch
+    Returns periods list = [ [start_s, stop_s, pid, cycle] ]
+    - start_s and stop_s: timestamps in seconds since UTC epoch
     - pid: program index
-    - cycle: cycle number for recurring program starting at 1,  default to 1 for non-recurring program
+    - cycle: cycle number for recurring program starting at 1,  default to 0 for non-recurring program
     """
-
     periods = []
 
     p = gv.pd[pid]  # Get program data
@@ -425,31 +552,37 @@ def prog_data_to_prog_sched(
     if not any(p["duration_sec"]):
         return periods  # skip program without any station duration
 
-    if start_s is None:
+    if start_s is None: # Default to now
         start_s = round(time.time())
 
-    start_dt = datetime.fromtimestamp(start_s, tz=local_tz)
-    start_d = datetime.date(start_dt)
-    start_midnight_dt = datetime.combine(start_d, d_time.min)
-    start_midnight_s = int(start_midnight_dt.timestamp())
+    start_d = datetime.fromtimestamp(start_s, tz=tz).date()
 
-    # get program period that started in the previous day and ends in current day
+    # get still active program period that started in the previous day
     if not _get_previous_day:
-        previous_day_dt = start_midnight_dt - timedelta(days=1)
-        previous_day_s = int(previous_day_dt.timestamp())
-        previous_day_start_periods = prog_data_to_prog_sched(pid, previous_day_s, True)
+        previous_day_d = start_d - timedelta(days=1)
+        previous_day_s = int(
+            (
+                datetime.combine(previous_day_d, d_time.min, tzinfo=gv.tz_info)
+            ).timestamp()
+        )
+        previous_day_start_periods = _prog_data_to_prog_sched(pid, previous_day_s, True)
         periods.extend(
             [item for item in previous_day_start_periods if item[1] > start_s]
         )
 
-    # check if program is active in the current day
-    if not prog_data_match_day(p, start_s):
+    # check if program is set to run in the current day
+    if not prog_data_match_day(p, start_d):
         return periods
 
-    p_start_s = start_midnight_s + int(p["start_min"]) * 60
-    p_stop_s = start_midnight_s + int(p["stop_min"]) * 60
+    # get DST corrected program period start and stop epoch
+    p_start_min = int(p["start_min"])
+    h, m = divmod(p_start_min, 60)
+    p_start_s, p_stop_s = period_datetime_to_epoch(
+        datetime.combine(start_d, d_time(hour=h, minute=m), tzinfo=tz),
+        (int(p["stop_min"]) - p_start_min) * 60,
+    )
 
-    # skip program ended before start_s
+    # skip program that ended before start_s
     if p_stop_s <= start_s:
         return periods
 
@@ -466,27 +599,28 @@ def prog_data_to_prog_sched(
             cycle += 1
     else:  # single pass programs run only once a day
         if p_stop_s > start_s:
-            periods.append([p_start_s, p_stop_s, pid, 1])
+            cycle = 0
+            periods.append([p_start_s, p_stop_s, pid, cycle])
     return periods
 
 
-def prog_data_to_prog_sched_all(start_s: int | None = None) -> list:
+def _prog_data_to_prog_sched_all(start_s: int | None = None) -> list:
     """
     Get period list for **all program** running and upcoming periods in a specific day
-    The period are sorted by start_time_s / stop_time_s / pid
-    periods = [ [start_time_s, stop_time_s, pid, cycle], ... ]
+    The period are sorted by start_s / stop_s / pid
+    periods = [ [start_s, stop_s, pid, cycle] ]
     """
     periods = []
     for pid in range(len(gv.pd)):
-        periods.extend(prog_data_to_prog_sched(pid, start_s))
-    periods.sort(key=itemgetter(0, 1, 2))  # sort by start, stop time, pid
+        periods.extend(_prog_data_to_prog_sched(pid, start_s))
+    periods.sort(key=itemgetter(0, 1, 2))  # sort by start, stop, pid
     return periods
 
 
-def prog_sched_remove_program(pid: int | None = None) -> None:
+def _prog_sched_remove_program(pid: int | None = None) -> None:
     """
     Remove program (pid) associated periods from programs and station schedules lists.
-    If pid is None, all program periods will be removed from the lists
+    If pid is None, all periods will be removed from the lists
     """
     with _prog_station_sched_lock:
         if pid is None:
@@ -504,7 +638,7 @@ def prog_sched_remove_program(pid: int | None = None) -> None:
                 del _station_sched_list[index]
 
 
-def prog_sched_add_program(pid: int | None = None, start_s: int | None = None) -> None:
+def _prog_sched_add_program(pid: int | None = None, start_s: int | None = None) -> None:
     """
     If system enabled in auto mode, add or update currently active and
     upcoming periods until midnight to program's periods list.
@@ -515,26 +649,24 @@ def prog_sched_add_program(pid: int | None = None, start_s: int | None = None) -
     if not system_enabled_in_auto_mode():
         return  # System is not enabled in auto mode, no need to schedule programs
 
-    # print(f"DEBUG: prog_sched add: {pid if pid else 'All'} ")
-
-    prog_sched_remove_program(pid)  # Remove existing before adding
+    _prog_sched_remove_program(pid)  # Remove existing before adding
 
     with _prog_station_sched_lock:
         for l_pid in [pid] if pid else range(len(gv.pd)):
             # add new schedules
-            _prog_sched_list.extend(prog_data_to_prog_sched(l_pid, start_s))
+            _prog_sched_list.extend(_prog_data_to_prog_sched(l_pid, start_s))
 
         # resort all schedules by start, stop, pnum
         _prog_sched_list.sort(key=itemgetter(0, 1, 2))
 
 
-def prog_and_station_sched_remove_running_program(
+def _prog_and_station_sched_remove_running_program(
     pid: int | None = None,
 ) -> None:
     """
     Disable running programs in gv.rs[] from rescheduling until next program schedule update.
     """
-    r_pid_list = {}
+    r_pid_list = set()
 
     for st in gv.rs:
         r_pnum = st[3]
@@ -542,19 +674,24 @@ def prog_and_station_sched_remove_running_program(
             r_pid_list.add(r_pnum - 1)
 
     for r_pid in r_pid_list:
-        prog_sched_remove_program(r_pid)
+        _prog_sched_remove_program(r_pid)
 
 
-def prog_sched_to_station_sched(p_sched: list, from_s: int) -> list:
+def _prog_sched_to_station_sched(p_sched: list, from_s: int) -> list:
     """
-    Produce station periods according to program cycle period start and stop time,
+    Produce station periods from program cycle period start and stop time,
     and program data for the station (duration and order).
     Make adjustments based on water level and plugin adjustments and inter station delay.
+    Returns a list of station periods = [ [start_s, stop_s, sid, pnum, cycle], ... ]
+    - start_s and stop_s: timestamps in seconds since UTC epoch
+    - sid: station index
+    - pnum: program index + 1 (1-based)
+    - cycle: cycle number for recurring program starting at 1, default to 1 for non-recurring program
     """
     p_start, p_stop, pid, cycle = p_sched
 
     if pid < 0 or pid > len(gv.pd):
-        return  # Invalid program index
+        return []  # Invalid program index
 
     p = gv.pd[pid]  # get program data
 
@@ -611,7 +748,7 @@ def prog_sched_to_station_sched(p_sched: list, from_s: int) -> list:
             # running condition exclusion
             if start >= p_stop:
                 continue  # will start after program period cycle stop time
-            if gv.rs[sid][2] >= stop:
+            if gv.rs[sid][1] >= stop:
                 continue  # Existing station schedule ending later
 
             # Adjust to fit into program cycle stop time (before isd_adj)
@@ -641,23 +778,23 @@ def prog_sched_to_station_sched(p_sched: list, from_s: int) -> list:
     return schedule_list
 
 
-def station_sched_to_running_sched(s_sched: list, from_s: int) -> bool:
+def _station_sched_to_running_sched(s_sched: list, from_s: int) -> bool:
     """
     Use provided station periods to set/update running schedule for the station
     To be called just in time at the starting time of the station period
 
     Do:
       - Merge overlapping schedules coming from different programs running in parallel.
-        On running schedule overlap, report schedule completed without interrupting the station
+        On running station schedule overlap, report active schedule completed without
+        interrupting the station.
       - Update running schedule ( gv.rs[] ).
       - Update Web UI display ( gv.ps[] )
-      - Report station activation (scheduled)
-
+      - Report station activation ( scheduled )
     """
-    start, stop, sid, pnum, cycle = s_sched  # noqa: RUF059
+    start, stop, sid, pnum, _ = s_sched
 
     # Existing station schedule ending later
-    if gv.rs[sid][2] >= stop:
+    if gv.rs[sid][1] >= stop:
         return False  # Don't schedule
 
     # Adjust to start at or after from_s
@@ -688,6 +825,11 @@ def station_sched_to_running_sched(s_sched: list, from_s: int) -> bool:
     return True
 
 
+##############################
+# Public Functions
+#
+
+
 def prog_station_sched_run() -> None:
     """
     Process the program schedule and station schedule to update the running schedule (gv.rs[]).
@@ -701,7 +843,7 @@ def prog_station_sched_run() -> None:
         - Value > 0: means the schedules lists are not empty and need to run at that time.
 
     On exit, will set the next time for the scheduler to run at the earliest between
-    the next program or station schedule, or. set it to None if no more schedules are pending.
+    the next program or station schedule, or set it to None if no more schedules are pending.
     """
     global _prog_station_sched_next_time
 
@@ -716,9 +858,9 @@ def prog_station_sched_run() -> None:
             and 0 < _prog_station_sched_next_time
             and _prog_station_sched_next_time > now
         ):
-            return  # Not time to run the scheduler yet
+            return  # Not time to process next schedule yet
 
-        # From program schedule to station schedule
+        # Stage 1: From program schedule to station schedule
         p_sched_processed_idx = []
         p_sched_next_run = None
         s_sched_len = len(_station_sched_list)
@@ -727,8 +869,7 @@ def prog_station_sched_run() -> None:
                 p_sched_next_run = p_sched[0]
                 break
             else:
-                # print(f"DEBUG: prog sched processing: {prog_sched_str(p_sched)}")
-                _station_sched_list.extend(prog_sched_to_station_sched(p_sched, now))
+                _station_sched_list.extend(_prog_sched_to_station_sched(p_sched, now))
                 p_sched_processed_idx.append(index)
 
         # Sort only if added station schedule
@@ -737,7 +878,7 @@ def prog_station_sched_run() -> None:
                 key=itemgetter(0, 1, 2, 3)
             )  # resort all periods by start, stop, sid, pnum
 
-        # From station schedule to running schedule
+        # Stage 2: From station schedule to running schedule
         s_sched_processed_idx = []
         s_sched_next_run = None
         set_busy = False
@@ -745,18 +886,18 @@ def prog_station_sched_run() -> None:
             if s_sched[0] > now:
                 s_sched_next_run = s_sched[0]
                 break
-            if station_sched_to_running_sched(s_sched, now):
+            if _station_sched_to_running_sched(s_sched, now):
                 set_busy = True
             s_sched_processed_idx.append(index)
 
-        # remove processed schedule from prog and station lists
+        # Collector: remove processed schedule(d) from program and station lists
         for index in sorted(p_sched_processed_idx, reverse=True):
             del _prog_sched_list[index]
 
         for index in sorted(s_sched_processed_idx, reverse=True):
             del _station_sched_list[index]
 
-        # enable running station processing in timing_loop()
+        # Trigger: enable running station processing in timing_loop()
         if set_busy:
             gv.sd["bsy"] = 1
 
@@ -765,3 +906,31 @@ def prog_station_sched_run() -> None:
             (x for x in (p_sched_next_run, s_sched_next_run) if x is not None),
             default=None,
         )
+
+
+def prog_station_sched_date(date_d: date) -> list:
+    """
+    Get the programs associated station schedules for a specific date (full day).
+    Returns a list of station periods = [ [start_s, stop_s, sid, pnum, cycle] ]
+    The start_s and stop_s are timestamps in seconds since UTC epoch.
+    Include the spillover from the previous day if a program is still running
+    into the specified date, and the unterminated programs with the end time in the next day.
+    """
+
+    if not system_enabled_in_auto_mode():
+        return []  # System is not enabled in auto mode, no upcoming station schedule
+
+    start_s = int(datetime.combine(date_d, datetime.min.time()).timestamp())
+
+    # Get all program schedules for the specified date
+    prog_sched = _prog_data_to_prog_sched_all(start_s)
+
+    # Convert program schedules to station schedules
+    station_sched = []
+    for p_sched in prog_sched:
+        station_sched.extend(_prog_sched_to_station_sched(p_sched, start_s))
+
+    # sort all schedules by start, stop, pnum
+    station_sched.sort(key=itemgetter(0, 1, 2, 3))
+
+    return station_sched

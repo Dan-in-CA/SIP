@@ -1,73 +1,73 @@
-# -*- coding: utf-8 -*-
 
 # standard library imports
-import json
 import ast
 import datetime
-from datetime import date, datetime, timedelta
-import io
-import threading
+import json
 import time
+from datetime import date, timedelta
 
 # local module imports
+import gv
+import i18n  # noqa: F401
+import web
 from blinker import signal
 from gpio_pins import set_output
-import gv
 from helpers import *
+from i18n import _
+
 from sip import template_render
-import web
 
 loggedin = signal("loggedin")
 def report_login():
     loggedin.send()
 
 
-value_change = signal("value_change")
+_value_change = signal("value_change")
 def report_value_change(values):
-    value_change.send(None, values = values)
+    _value_change.send(None, values = values)
 
-water_level_change = signal("water_level_change")
+_water_level_change = signal("water_level_change")
 def report_water_level_change(water_level = None):
-    water_level_change.send(None, water_level = water_level)
+    _water_level_change.send(None, water_level = water_level)
 
-option_change = signal("option_change")
+_option_change = signal("option_change")
 def report_option_change():
-    option_change.send()
+    _option_change.send()
 
 
-station_names = signal("station_names")
+_station_names = signal("station_names")
 def report_station_names():
-    station_names.send()
+    _station_names.send()
 
 
-program_change = signal("program_change")
+_program_change = signal("program_change")
 def report_program_change(pid):
-    program_change.send(None, pid = pid)
+    _program_change.send(None, pid = pid)
 
 
-program_added = signal("program_added")
+_program_added = signal("program_added")
 def report_program_added(pid):
-    program_added.send(None, pid = pid)
+    _program_added.send(None, pid = pid)
 
 
-program_deleted = signal("program_deleted")
+_program_deleted = signal("program_deleted")
 def report_program_deleted(pid):
-    program_deleted.send(None,pid = pid)
+    _program_deleted.send(None,pid = pid)
 
 
-program_deleted_all = signal("program_deleted_all")
+_program_deleted_all = signal("program_deleted_all")
 def report_program_deleted_all():
-    program_deleted_all.send(None)
+    _program_deleted_all.send(None)
 
 
-program_toggled = signal("program_toggled")
+_program_toggled = signal("program_toggled")
 def report_program_toggle(pid, state):
-    program_toggled.send(None, pid = pid, state = state)
+    _program_toggled.send(None, pid = pid, state = state)
         
 
 ### Web pages ######################
 
-class WebPage(object):
+class WebPage:
     def __init__(self):
         gv.cputemp = get_cpu_temp()
 
@@ -82,13 +82,13 @@ class login(WebPage):
     """Login page"""
 
     def GET(self):
-        return template_render.login(signin_form())
+        return template_render.login(signin_form()) # type: ignore
 
     def POST(self):
         my_signin = signin_form()
 
         if not my_signin.validates():
-            return template_render.login(my_signin)
+            return template_render.login(my_signin) # type: ignore
         else:
             web.config._session.user = "admin"
             report_login()
@@ -106,8 +106,8 @@ class sw_restart(ProtectedPage):
     """Restart system."""
 
     def GET(self):
-        restart(1)
-        return template_render.restarting()
+        restart()
+        return template_render.restarting() # type: ignore
 
 
 ###########################
@@ -118,7 +118,7 @@ class home(ProtectedPage):
     """Open Home page."""
 
     def GET(self):
-        return template_render.home()
+        return template_render.home() # type: ignore
 
 
 class change_values(ProtectedPage):
@@ -138,7 +138,7 @@ class change_values(ProtectedPage):
         elif "en" in qdict and qdict["en"] == "0":
             stop_stations()
         if "mm" in qdict and qdict["mm"] == "0":
-            clear_mm()
+            clear_mm() #TODO refactor into stop_stations()
         if "rd" in qdict:        
             if qdict["rd"]:
                 rd = int(float(qdict["rd"]))
@@ -185,7 +185,7 @@ class view_options(ProtectedPage):
         if "errorCode" in qdict:
             errorCode = qdict["errorCode"]
 
-        return template_render.options(errorCode)
+        return template_render.options(errorCode) # type: ignore
 
 
 class change_options(ProtectedPage):
@@ -240,7 +240,7 @@ class change_options(ProtectedPage):
             if "s" + str(i) in qdict:
                 names.append(qdict["s" + str(i)])
             else:
-                names.append("S" + "{:0>2d}".format(i + 1))
+                names.append("S" + f"{i + 1:0>2d}")
 
         for sid, name in enumerate(names): 
             if gv.snames[sid] != name:  # Save and report only if changed
@@ -352,12 +352,10 @@ class change_options(ProtectedPage):
         jsave(gv.sd, "sd")
         report_option_change()
         if "rbt" in qdict and qdict["rbt"] == "1":
-            gv.srvals = [0] * (gv.sd["nst"])
-            set_output()
             reboot()
 
         if "rstrt" in qdict and qdict["rstrt"] == "1":
-            restart(2)
+            restart()
             raise web.seeother("/restart")
         raise web.seeother("/")
 
@@ -382,7 +380,7 @@ class change_options(ProtectedPage):
             
             ln = len(gv.snames)
             for i in range(sn_incr):
-                gv.snames.append(("S" + f"{i + 1 + ln}".zfill(2)))            
+                gv.snames.append("S" + f"{i + 1 + ln}".zfill(2))            
                 
         elif brd_chng < 0:  # Shorten lists
             new_count = gv.sd["nbrd"] + brd_chng           
@@ -403,7 +401,7 @@ class change_options(ProtectedPage):
     @staticmethod
     def update_prog_lists(change):
         """
-        Increase or decrase the lengths of program "duration_sec" and "station_mask"
+        Increase or decrease the lengths of program "duration_sec" and "station_mask"
         when number of expansion boards is changed        
         """
         for p in gv.pd:
@@ -475,9 +473,9 @@ class get_set_station(ProtectedPage):
         elif gv.sd["mm"]:
             if set_to:  # if station is turning on
                 if gv.sd["seq"]:
-                    if gv.sd["mas"] and snmo: # if a master is set
+                    if gv.sd["mas"] and snmo: # if a master is set #TODO refactor into stop_stations()
                         for i in range(gv.sd["nst"]):  # clear running stations
-                            if i != gv.sd["mas"] - 1:  # if not mster
+                            if i != gv.sd["mas"] - 1:  # if not master
                                 gv.srvals[i] = 0
                                 gv.rs[i] = [0, 0, 0, 0]
                                 gv.ps[i] = [0, 0]
@@ -496,7 +494,7 @@ class get_set_station(ProtectedPage):
                         gv.rs[sid][0] + set_time
                     )  # stop time = start time + duration
                 else:
-                    gv.rs[sid][1] = float("inf")  # stop time = infinity
+                    gv.rs[sid][1] = float("inf")  # type: ignore # stop time = infinity
                 gv.rs[sid][3] = 99  # set program index
                 gv.ps[sid][1] = set_time
                 gv.sd["bsy"] = 1
@@ -516,7 +514,7 @@ class view_runonce(ProtectedPage):
     """Open a page to view and edit a run once program."""
 
     def GET(self):
-        return template_render.runonce()
+        return template_render.runonce() # type: ignore
 
 
 class change_runonce(ProtectedPage):
@@ -537,7 +535,7 @@ class view_programs(ProtectedPage):
     """Open programs page."""
 
     def GET(self):
-        return template_render.programs()
+        return template_render.programs() # type: ignore
 
 
 class modify_program(ProtectedPage):
@@ -550,15 +548,16 @@ class modify_program(ProtectedPage):
         prog = []
         if pid != -1:
             mp = gv.pd[pid]  # Modified program
-            if mp["type"] == "interval":
-                # Convert absolute to relative days remaining for display
-                rel_rem = (
-                    ((mp["day_mask"]) + mp["interval_base_day"])
-                    - (gv.dse % mp["interval_base_day"])
-                ) % mp["interval_base_day"]
+            #TODO: Remove if rel_m not used
+            # if mp["type"] == "interval": 
+            #     # Convert absolute to relative days remaining for display
+            #     rel_rem = (
+            #         ((mp["day_mask"]) + mp["interval_base_day"])
+            #         - (gv.dse % mp["interval_base_day"])
+            #     ) % mp["interval_base_day"]
             p_name = mp["name"]
             prog = str(mp).replace(" ", "") #  strip out spaces
-        return template_render.modify(pid, prog, p_name)
+        return template_render.modify(pid, prog, p_name) # type: ignore
 
 
 class change_program(ProtectedPage):
@@ -575,7 +574,7 @@ class change_program(ProtectedPage):
             gv.pd.append(cp)
             gv.pnames.append(cp["name"])
             report_program_added(len(gv.pd) - 1)  # send program index
-        else: # modifiy existing program
+        else: # modify existing program
             stop_stations_pid(pid)
 
             try:  # process program name
@@ -588,7 +587,7 @@ class change_program(ProtectedPage):
 
             # Check if program enable was toggled
             if cp["enabled"] != gv.pd[pid]["enabled"]:  # if changed
-                report_program_toggle(pid, state = True if cp["enabled"] else False)
+                report_program_toggle(pid, state = bool(cp["enabled"]))
 
             # Check for other change(s) excluding "enabled"
             ignore_key = "enabled"
@@ -645,14 +644,14 @@ class view_log(ProtectedPage):
 
     def GET(self):
         records = read_log()
-        return template_render.log(records)
+        return template_render.log(records) # type: ignore
 
 
 class clear_log(ProtectedPage):
     """Delete all log records"""
 
     def GET(self):
-        with io.open("./data/log.json", "w") as f:
+        with open("./data/log.json", "w") as f:
             f.write("")
         raise web.seeother("/vl")
 
@@ -666,7 +665,7 @@ class run_now(ProtectedPage):
 
 
 class toggle_temp(ProtectedPage):
-    """Change units of Raspi"s CPU temperature display on home page."""
+    """Change units of Raspberry Pi"s CPU temperature display on home page."""
     def GET(self):
         qdict = web.input()
         if qdict["tunit"] == "C":
@@ -680,17 +679,19 @@ class toggle_temp(ProtectedPage):
 class api_status(ProtectedPage):
     """Simple Status API"""
     def GET(self):
-        statuslist = []
+        statusList = []
         status = {
             "systemName": gv.sd["name"],
             "systemStatus": gv.sd["en"],
             "waterLevel": gv.sd["wl"],
             "rainDelay": gv.sd["rd"],
-            "mode": gv.sd["mm"]
+            "mode": gv.sd["mm"],
+            "tzOffset": gv.tz_offset,
+            "scheduleLastUpdate" : datetime.fromtimestamp(gv.schedule_last_update_s, tz=gv.tz_info).isoformat()
         }
-        statuslist.append(status)
-        for bid in range(0, gv.sd["nbrd"]):
-            for s in range(0, 8):
+        statusList.append(status)
+        for bid in range(gv.sd["nbrd"]):
+            for s in range(8):
                 if (gv.sd["show"][bid] >> s) & 1 == 1:
                     sid = bid * 8 + s
                     sn = sid + 1
@@ -751,30 +752,30 @@ class api_status(ProtectedPage):
                                     status["remaining"] = rem
                     else:
                         status["reason"] = "system_off"
-                    statuslist.append(status)
+                    statusList.append(status)      
         web.header("Content-Type", "application/json")
-        return json.dumps(statuslist)
+        return json.dumps(statusList)
 
 
 class api_log(ProtectedPage):
     """Simple Log API"""
     def GET(self):
         qdict = web.input()
-        thedate = qdict["date"]
+        theDate = qdict["date"]
         # date parameter filters the log values returned; "yyyy-mm-dd" format
-        theday = date(*map(int, thedate.split("-")))
-        prevday = theday - timedelta(days=1)
-        prevdate = prevday.strftime("%Y-%m-%d")
+        theDay = date(*map(int, theDate.split("-")))
+        prevDay = theDay - timedelta(days=1)
+        prevDate = prevDay.strftime("%Y-%m-%d")
 
         records = read_log()
         data = []
         
         for event in records:
             # return any records starting on this date
-            if "date" not in qdict or event["date"] == thedate:
+            if "date" not in qdict or event["date"] == theDate:
                 data.append(event)
                 # also return any records starting the day before and completing after midnight
-            if event["date"] == prevdate:
+            if event["date"] == prevDate:
                 duration_components = event["duration"].split(":")
                 duration = int(duration_components[0]);
                 if len(duration_components) > 2:
@@ -823,7 +824,7 @@ class water_log(ProtectedPage):
         web.header("Content-Type", "text/csv")
         return data
     
-class showInFooter(object):
+class showInFooter:
     """
     Enables plugins to display e.g. sensor readings in the footer of SIP's UI
     """
@@ -878,7 +879,7 @@ class showInFooter(object):
         gv.pluginFtr[self._idx]["unit"] = self._unit         
  
  
-class showOnTimeline(object):
+class showOnTimeline:
     """
     Used to display plugin data next to station time countdown on home page timeline.
         use [instance name].unit = [unit name] to set unit for data e.g. "lph".
@@ -888,8 +889,6 @@ class showOnTimeline(object):
     def __init__(self, val = "", unit = ""):
         self._val = val
         self._unit = unit
-        self._idx = None
-    
         self._idx = len(gv.pluginStn)
         gv.pluginStn.append([self._unit, self._val])
         

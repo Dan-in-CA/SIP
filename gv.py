@@ -1,14 +1,16 @@
 #!/usr/bin/python
-# -*- coding: utf-8 -*-
 
 # standard library imports
-from calendar import timegm
-from collections import OrderedDict
 import json
 import os
 import subprocess
-from threading import RLock
 import time
+from calendar import timegm
+from threading import RLock
+
+# local library imports
+import i18n  # noqa: F401
+from i18n import _
 
 ##############################
 #### Revision information ####
@@ -89,10 +91,10 @@ sd = {
 try:
     with open("./data/sd.json", "r") as sdf:  # A config file
         sd_temp = json.load(sdf)
-    for key in sd:  # If file loaded, replce default values in sd with values from file
+    for key in sd:  # If file loaded, replace default values in sd with values from file
         if key in sd_temp:
             sd[key] = sd_temp[key]
-except IOError:  # If file does not exist, it will be created using defaults.
+except OSError:  # If file does not exist, it will be created using defaults.
     with open("./data/sd.json", "w") as sdf:  # save file
         json.dump(sd, sdf, indent=4, sort_keys=True)
 
@@ -106,7 +108,7 @@ if sd["pigpio"]:
 else:
     use_pigpio = False
 
-from helpers import load_programs, station_names, days_since_epoch
+from helpers import days_since_epoch, get_system_zoneinfo, load_programs, station_names
 
 rn = 0
 day_ord = 0
@@ -117,6 +119,7 @@ dse = days_since_epoch()
 lm = 0
 halted = [0] * (sd["nst"])  # used to hold station(s) that have been halted in stop_stations()
 
+tz_info = get_system_zoneinfo()
 tz_offset = round(now - timegm(nowt)
 )  # compatible with Javascript (negative tz shown as positive value)
 
@@ -134,7 +137,7 @@ pluginStn = []  # Empty list to hold plugin data for display on timeline
 plugin_scripts = []  # Empty list of script file names for script injections requested by plugins
 plugin_adj = 0  # holds wl adjustment set by plugins
 
-ps = [list([0, 0]) for x in range(sd["nst"])]# Program schedule (used for UI display)
+ps = [[0, 0] for x in range(sd["nst"])]# Program schedule (used for UI display)
 # bsy = 0 # A program is running
 pon = None  # Program on (Holds program number of a running program)
 phold = [0, 0]  # program on hold (suspended)
@@ -142,13 +145,20 @@ sbits = [0] * (sd["nbrd"] + 1)  # Used to display stations that are on in UI
 
 prd = 2  # page refresh delay
 
-rs = [list([0, 0, 0, 0]) for x in range(sd["nst"])]
+rs = [[0, 0, 0, 0] for x in range(sd["nst"])]
 
 lrun = [0, 0, 0, 0]  # station index, program number, duration, end time (Used in UI)
 scount = (
     0
 )  # Station count, used in set station to track on stations with master association.
 use_gpio_pins = True
+
+cputemp = ""
+pin_map = []
+platform = ""
+pon_list = []
+restarted = 1
+schedule_last_update_s = 0
 
 options = [
     [
@@ -292,7 +302,7 @@ options = [
         _("Current passphrase"),
         "password",
         "opw",
-        _("Enter the current passphrase. \n*** Defalut is opendoor ***"),
+        _("Enter the current passphrase. \n*** Default is opendoor ***"),
         _("Manage Passphrase"),
     ],
     [

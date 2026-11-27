@@ -36,8 +36,9 @@ PW="?pw=YOUR_PASSWORD"   # omit entirely if no password is set (upas == 0)
 | Method | Path | Purpose | Key parameters |
 |--------|------|---------|----------------|
 | GET | `/api/status` | JSON status of all stations + system | — |
-| GET | `/api/log` | JSON run log | — |
+| GET | `/api/log` | JSON run log | `date=<YYYY-MM-DD>` date in ISO-8601 format |
 | GET | `/api/plugins` | plugin data | — |
+| GET | `/api/schedule` | JSON program stations to run | `date=<YYYY-MM-DD>` date in ISO-8601 format |
 | GET | `/sn` | get/set a station | `sid` (1-based; `0` = all), `set_to` (1/0), `set_time` (seconds; `0` = until turned off). **Requires manual mode (`mm=1`).** |
 | GET | `/cr` | run-once program | `t=` JSON array of per-station seconds (0-based), e.g. `t=[0,300,0]` |
 | GET | `/rp` | run a saved program now | `pid` (0-based program index) |

@@ -1,62 +1,56 @@
-# -*- coding: utf-8 -*-
+# SIP Helper functions
 
 from __future__ import annotations  # Enables Python 3.10+ syntax in Python 3.9
 
 # standard library imports
 import ast
-import codecs
 import datetime
-from datetime import date, datetime, timedelta
-from datetime import time as d_time 
 import errno
-from functools import reduce
-from hashlib import sha256
-import io
 import json
-from operator import itemgetter
+import math
 import os
 import queue
 import subprocess
 import sys
-from threading import Thread
 import threading
 import time
-import math
+from datetime import date, datetime, timedelta
+from functools import reduce
+from hashlib import sha256
+from threading import Thread
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # local module imports
+import gv
+import i18n  # noqa: F401
+import web
 from blinker import signal
 from gpio_pins import set_output
-import gv
-import i18n
-from web.webapi import seeother
-import web
+from i18n import _
 from web import form
 
 try:
-    from gpio_pins import GPIO, pin_rain_sense, pin_relay, set_output
+    from gpio_pins import GPIO, pin_rain_sense, set_output
 
     if gv.use_pigpio:
         import pigpio
-
         pi = pigpio.pi()
 except ImportError:
     print("error importing GPIO pins into helpers")
-    pass
+
 
 ##############################
-#### Function Definitions ####
+# Signal producer helper functions 
 
 new_day = signal("new_day")
-
 def report_new_day(txt=None):
     """
-    Send blinker signal indicating that a new dy has strted.
+    Send blinker signal indicating that a new day has started.
     """
     new_day.send()
 
 
 station_completed = signal("station_completed")
-
 def report_station_completed(station, **kw):
     """
     Send blinker signal indicating that a station has completed.
@@ -65,29 +59,42 @@ def report_station_completed(station, **kw):
     station_completed.send(station, **kw)
 
 
-stations_scheduled = signal("stations_scheduled")
-
+stations_scheduled = signal("stations_scheduled") #TODO verify if required. Not used.
 
 station_scheduled = signal("station_scheduled")
-
-def report_station_scheduled(station):
+def report_station_scheduled(snum):
     """
-    Send blinker signal indicating that a station has been scheduled.
+    Send blinker signal indicating that a station (snum) has been scheduled.
     """
-    station_scheduled.send(station)
+    pnum = gv.rs[snum -1][3]
+    if pnum not in gv.pon_list and pnum > 0: # new program started
+            gv.pon_list.append(pnum)
+            gv.pon_list.sort()
+            report_program_start(pnum)
+
+    station_scheduled.send(snum)
 
 
-rain_changed = signal("rain_changed")
-
-
-def report_rain_changed(txt=None):
+program_start = signal("program_start")
+def report_program_start(pnum):
     """
-    Send blinker signal indicating that rain sensor changed.
+    Send blinker signal indicating that a program (pnum) has been activated
+    and in association with a running station.
+    """   
+    program_start.send(None, pnum = pnum)
+
+
+program_stop = signal("program_stop")
+def report_program_stop(pnum):
     """
-    rain_changed.send()
-    
+    Send blinker signal indicating that a program (pnum) is no longer activated
+    in association with a running station.
+    """
+    program_stop.send(None, pnum = pnum)
+
+
+# DEPRECATED - replaced by program_start / program_stop
 running_program_change = signal("running_program_change")
-
 def report_running_program_change():
     """
     Send blinker signal indicating that running program changed.
@@ -95,8 +102,15 @@ def report_running_program_change():
     running_program_change.send()    
 
 
-rain_delay_change = signal("rain_delay_change")
+rain_changed = signal("rain_changed")
+def report_rain_changed(txt=None):
+    """
+    Send blinker signal indicating that rain sensor changed.
+    """
+    rain_changed.send()
 
+
+rain_delay_change = signal("rain_delay_change")
 def report_rain_delay_change():
     """
     Send blinker signal indicating that rain delay changed.
@@ -105,8 +119,6 @@ def report_rain_delay_change():
 
 
 restarting = signal("restarting")  #: Signal to send on software restart
-
-
 def report_restart(txt=None):
     """
     Send blinker signal indicating system will restart.
@@ -115,13 +127,11 @@ def report_restart(txt=None):
     
 
 rebooted = signal("rebooted")
-
 def report_rebooted():
     rebooted.send()
 
     
 rs_ready = signal("rs_ready")  #: Signal to send on gv.rs ready
-
 def report_rs_ready(txt=None):
     """
     Send blinker signal indicating run schedule (gv.rs) is ready
@@ -130,8 +140,6 @@ def report_rs_ready(txt=None):
 
 
 plugin_setting_change = signal("plugin_setting_change")
-
-
 def report_plugin_setting_change(name, **kw) -> None:
     """
     Send blinker signal indicating that plugin settings changed.
@@ -139,17 +147,19 @@ def report_plugin_setting_change(name, **kw) -> None:
     plugin_setting_change.send(name, **kw)
 
 
+##############################
+#### Function Definitions ####
 
 
 def reboot(wait=1, block=False):
     """
-    Reboots the Raspberry Pi from a new thread.
+    Stop all stations and reboots the Raspberry Pi from a new thread.
     Set to True at start of thread (recursive).
     """
     if block:
+        stop_stations()
+        time.sleep(2) # Required for log queue timeout expiration and writing to file
         report_rebooted()
-        gv.srvals = [0] * (gv.sd["nst"])
-        set_output()
         if gv.use_pigpio:
             pass
         else:
@@ -193,13 +203,13 @@ def poweroff(wait=1, block=False):
 
 def restart(wait=1, block=False):
     """
-    Restarts the software from a new thread.
-    Set to True at start of thread (recursive).
+    Stop all stations and restarts the software from a new thread.
+    Set to True at start of thread (recursive). 
     """
     if block:
+        stop_stations()
+        time.sleep(2) # Required for log queue timeout expiration and writing to file
         report_restart()
-        gv.srvals = [0] * (gv.sd["nst"])
-        set_output()
         if gv.use_pigpio:
             pass
         else:
@@ -232,7 +242,7 @@ def uptime():
 
     with open("/proc/uptime") as f:
         total_sec = float(f.read().split()[0])
-        string = str(datetime.timedelta(seconds=total_sec)).split(".")[0]
+        string = str(timedelta(seconds=total_sec)).split(".")[0]
 
     return string
 
@@ -258,11 +268,51 @@ def get_rpi_revision():
     using the RPI_REVISION method from RPi.GPIO.
     """
     try:
-        import RPi.GPIO as GPIO
+        from RPi import GPIO
 
         return GPIO.RPI_REVISION
     except ImportError:
         return 0
+
+
+def get_system_zoneinfo() -> ZoneInfo:
+    """
+    Returns the host OS's active IANA ZoneInfo.
+    Supports Linux and macOS natively and Windows (via TZ env var).
+    Exits immediately if tzdata is missing or the timezone cannot be resolved.
+    """
+    try:
+        # Check TZ environment variable first (required on Windows, optional on POSIX)
+        tz_env = os.environ.get("TZ")
+        if tz_env:
+            return ZoneInfo(tz_env.lstrip(":"))
+
+        if sys.platform == "win32":
+            raise SystemExit(
+                "Error: Install python tzdata module and set the 'TZ' environment variable "
+                "to a valid IANA timezone (ex: 'America/New_York')."
+            )
+
+        # Raspberry Pi OS / Debian / Ubuntu (/etc/timezone)
+        if os.path.isfile("/etc/timezone"):
+            with open("/etc/timezone", "r", encoding="utf-8") as f:
+                tz_name = f.read().strip()
+            if tz_name:
+                return ZoneInfo(tz_name)
+
+        # Standard Linux / macOS (/etc/localtime symlink)
+        if os.path.islink("/etc/localtime"):
+            target = os.readlink("/etc/localtime")
+            if "zoneinfo/" in target:
+                tz_name = target.split("zoneinfo/", 1)[-1]
+                return ZoneInfo(tz_name)
+
+        # Fallback: load binary tzfile directly from /etc/localtime
+        with open("/etc/localtime", "rb") as f:
+            return ZoneInfo.from_file(f)
+
+    except (OSError, ZoneInfoNotFoundError) as exc:
+        raise SystemExit(f"Error: Failed to determine system timezone: {exc}") from exc
 
 
 def mkdir_p(path):
@@ -329,7 +379,6 @@ def clear_mm():
             gv.rs.append([0, 0, 0, 0])
         gv.srvals = [0] * (gv.sd["nst"])
         set_output()
-    # return
 
 
 def plugin_adjustment():
@@ -345,19 +394,20 @@ def plugin_adjustment():
     return result
 
 
-def get_cpu_temp():
+def get_cpu_temp() -> str:
     """
     Reads and returns the Celsius temperature of the CPU if available.
     If unit is F, temperature is returned as Fahrenheit otherwise Celsius.
     """
     try:
         if gv.platform == "bo":
-            res = os.popen("cat /sys/class/hwmon/hwmon0/device/temp1_input").readline()
-            temp = "" + str(int(res / 1000.0))
+            with open("/sys/class/hwmon/hwmon0/device/temp1_input") as cpu_temp:
+                res = float(cpu_temp.readline())
+            temp = f"{(res / 1000.0):.1f}"
         elif gv.platform == "pi":
-            command = "cat /sys/class/thermal/thermal_zone0/temp"
-            output = int(subprocess.check_output(command.split()))
-            temp = "%.1f" % (output / 1000.0)
+            with open("/sys/class/thermal/thermal_zone0/temp") as cpu_temp:
+                res = float(cpu_temp.readline())
+            temp = f"{(res / 1000.0):.1f}"
         else:
             return ""
         return temp
@@ -372,7 +422,7 @@ def total_adjustment():
     result = float(gv.sd["wl"])
     for entry in duration_adjustments:
         result *= entry/100.0
-    return '%.0f' % result
+    return f'{result:.0f}'
 
 
 def timestr(t):
@@ -450,7 +500,7 @@ def run_schedule_completed(sid: int, start: int, stop: int, pnum: int, clear_rs:
 
     sid = station index in gv.rs[]
     start = running schedule start time in sec ( gv.rs[sid][0] )
-    stop = effective stoptime in sec ( gv.now )
+    stop = effective stop time in sec ( gv.now )
     pnum = program number ( gv.rs[sid][3] )
 
     Sample usage:
@@ -538,6 +588,8 @@ def log_writer(
     Will exit if message is None.
     """
 
+    station_log_signal = signal("station_log_added")
+
     while True:
         log_messages = []
         msg = ""
@@ -561,8 +613,8 @@ def log_writer(
 
             try:
                 # Read and append existing file content
-                with open(filename, encoding="utf-8") as logf:
-                    for r in logf:
+                with open(filename, encoding="utf-8") as f:
+                    for r in f:
                         r = r.strip()
                         if not r:
                             continue
@@ -583,7 +635,8 @@ def log_writer(
             finally:
                 for _ in log_messages:
                     msg_queue.task_done()
-
+                station_log_signal.send()
+                
         if msg is None:
             return
 
@@ -613,7 +666,7 @@ _run_sched_log_queue, _run_sched_log_thread = log_writer_thread_init()
 
 def days_since_epoch():
     """ 
-    Helper function for calculating interval program daystamp, relative to local device time
+    Helper function for calculating interval program day stamp, relative to local device time
     """
     epoch = date(1970, 1, 1)   # no timezone info, so we can treat the epoch start in the local timezone instead of utc
     today = datetime.now()
@@ -715,12 +768,11 @@ def stop_onrain():
                 run_schedule_completed(sid, gv.rs[sid][0], gv.now, gv.rs[sid][3])
     if do_set_output:
         set_output()
-    return
 
 
 def stop_stations():
     """
-    Stop all running stations, clear schedules.
+    Stop all running stations output, clear schedules and send to log.
     """
     gv.halted =  gv.srvals
     gv.srvals = [0] * (gv.sd["nst"])
@@ -733,8 +785,8 @@ def stop_stations():
         if gv.halted[sid]:
             run_schedule_completed(sid, gv.rs[sid][0], gv.now, gv.rs[sid][3], False)
     # clear schedules
-    gv.rs = [list([0, 0, 0, 0]) for x in range(gv.sd["nst"])]
-    gv.ps = [list([0, 0]) for x in range(gv.sd["nst"])] 
+    gv.rs = [[0, 0, 0, 0] for x in range(gv.sd["nst"])]
+    gv.ps = [[0, 0] for x in range(gv.sd["nst"])] 
 
 
 def stop_stations_pid(pid: int) -> None:
@@ -744,7 +796,7 @@ def stop_stations_pid(pid: int) -> None:
     pnum = pid + 1  # program number
     for sid in range(len(gv.rs)):
         if gv.rs[sid][3] == pnum:
-            start, stop, duration, pnum = gv.rs[sid]
+            start, stop, _, pnum = gv.rs[sid]
             run_schedule_completed(sid, start, stop, pnum)
 
 
@@ -768,7 +820,6 @@ def preempt_program():
     Stop all running stations, clear schedules.
     """
     if gv.pon:
-        pid = gv.pon - 1
         gv.halted =  gv.srvals
         gv.srvals = [0] * gv.sd["nst"]       
         set_output() #  This stops all stations
@@ -781,8 +832,8 @@ def preempt_program():
             if gv.halted[sid]:
                 run_schedule_completed(sid, gv.rs[sid][0], gv.now, gv.rs[sid][3])
         
-        gv.rs = [list([0, 0, 0, 0]) for x in range(gv.sd["nst"])]
-        gv.ps = [list([0, 0]) for x in range(gv.sd["nst"])]           
+        gv.rs = [[0, 0, 0, 0] for x in range(gv.sd["nst"])]
+        gv.ps = [[0, 0] for x in range(gv.sd["nst"])]           
         gv.pon = None
         # gv.halted = [0] * gv.sd["nst"]
 
@@ -793,7 +844,7 @@ def read_log():
     """
     result = []
     try:
-        with io.open("./data/log.json") as logf:
+        with open("./data/log.json") as logf:
             records = logf.readlines()
             for i in records:
                 try:
@@ -802,7 +853,7 @@ def read_log():
                     rec = json.loads(i)
                 result.append(rec)
         return result
-    except IOError:
+    except OSError:
         return result
 
 def clear_stations():
@@ -826,7 +877,6 @@ def run_program(pid):
     else:
         preempt_program()
         # stop_stations()
-    lt = time.localtime(gv.now)   
     p = gv.pd[pid]  # program data
     next_start = gv.now
     
@@ -920,8 +970,7 @@ def station_names():
     try:
         with open("./data/snames.json", "r") as snf:
             return json.load(snf)
-    except IOError as e:
-        # print("Error opening file: ", e)
+    except OSError:
         stations = ["S01", "S02", "S03", "S04", "S05", "S06", "S07", "S08"]
         jsave(stations, "snames")
         return stations
@@ -940,7 +989,7 @@ def load_programs():
                     gv.pnames.append(idx + 1)
                 else:
                     gv.pnames.append(str(p["name"]))
-    except IOError:
+    except OSError:
         #  Check if programs.json file exists (old format) and if so, run conversion
         if os.path.isfile("./data/programs.json"):
             import convert_progs
@@ -1025,7 +1074,7 @@ def convert_temp(temp, from_unit='C', to_unit='F'):
      """
     try:
         temp = float(temp)
-    except(ValueError, TypeError) as e:
+    except(ValueError, TypeError):
         return float('nan')
 
     from_unit = from_unit.upper()  # handle lower case input

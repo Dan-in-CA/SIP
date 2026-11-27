@@ -1,44 +1,45 @@
 #!/usr/bin/env python
-# -*- coding: utf-8 -*-
 
 # standard library imports
 import ast
-from datetime import date, datetime
-from datetime import time as d_time
-import i18n
 import json
 import os
 import sys
-from threading import Thread
 import time
+from calendar import timegm
+from datetime import date, datetime
+from datetime import time as d_time
+from threading import Thread
 
+# Set here before loading local modules
 sip_path = os.path.dirname(os.path.abspath(__file__))
 os.chdir(sip_path)
 
 # local module imports
 import gv
+import i18n
+import web  # the Web.py module. See webpy.org (Enables the Python SIP web interface)
 from gpio_pins import set_output
 from helpers import (
     check_rain,
+    convert_temp,
+    days_since_epoch,
     jsave,
     report_new_day,
+    report_program_stop,
     report_rain_delay_change,
     report_running_program_change,
-    schedule_stations,
-    station_names,
-    stop_onrain,
     restart,
-    convert_temp,
+    run_schedule_completed,
+    stop_onrain,
     temp_string,
-    days_since_epoch,
-    run_schedule_completed
 )
+from i18n import _
 from ReverseProxied import ReverseProxied
 from scheduler import (
     prog_station_sched_run,
 )
 from urls import urls  # Provides access to URLs for UI pages
-import web  # the Web.py module. See webpy.org (Enables the Python SIP web interface)
 
 sys.path.append("./plugins")
 gv.restarted = 1
@@ -60,15 +61,16 @@ def timing_loop():
             
         gv.now = round(time.time()) # Current time as seconds since the epoch, in UTC. Updated once per second.
         gv.nowt = time.localtime(gv.now)  # Current time as time struct.
-
-        if gv.sd["mas"]: #  If master is defined
-            masid = gv.sd["mas"] -1 # master station index
-        else:
-            masid = None
+        gv.tz_offset = round(gv.now - timegm(gv.nowt)) # Update timezone offset
 
         prog_station_sched_run()  # check programs schedule for any station ready to run
 
         if gv.sd["bsy"]:
+            if gv.sd["mas"]: #  If master is defined
+                masid = gv.sd["mas"] -1 # master station index
+            else:
+                masid = None
+
             for b in range(gv.sd["nbrd"]):  # Check each station once a second
                 for s in range(8):
                     sid = b * 8 + s  # station index
@@ -87,29 +89,34 @@ def timing_loop():
                             and not gv.halted[sid]
                            ):
                             if sid != masid: # if not master
-                                if (gv.sd["mo"][b] & (1 << s) # station activates master
+                                if (masid is not None # master is defined
+                                    and gv.sd["mo"][b] & (1 << s) # station activates master
                                     and gv.sd["mton"] < 0 # master has a negative delay
                                     and not gv.srvals[masid] # master is not on
                                     ):
                                     # advance remaining stations start and stop times by master negative delay
+                                    # TODO Fix needed, next loop affect non master related stations and will miss yet to be scheduled master stations delays
                                     for stn in range(sid, len(gv.rs)):
-                                        if gv.rs[stn][3]:  # If station has a duration  
+                                        if gv.rs[stn][1]:  # If station is scheduled
                                             gv.rs[stn][0] += abs(gv.sd["mton"])
                                             gv.rs[stn][1] += abs(gv.sd["mton"])                                      
                                     brd = masid // 8
                                     gv.sbits[brd] |= 1 << (masid - (brd * 8))  # start master
                                     gv.srvals[masid] = 1
                                     set_output()                                
-                                else:
+                                else: # no master condition applies
+                                    gv.sbits[b] |= 1 << s  # set display to on
                                     gv.srvals[sid] = 1  # station is turned on
                                     set_output()
-                                    gv.sbits[b] |= 1 << s  # Set display to on
-                                    gv.ps[sid] = [ gv.rs[sid][3], gv.rs[sid][2] ]
-                                if (gv.sd["mas"] # Master is defined
+                                    duration = gv.rs[sid][1] - gv.rs[sid][0]
+                                    pnum = gv.rs[sid][3]
+                                    gv.ps[sid] = [ pnum, duration ]
+                                if (masid is not None # Master is defined
                                     and gv.sd["mo"][b] & (1 << s) # this station activates master.
                                     ):  # Master settings
+                                    # this is where master is scheduled
                                     if gv.sd["mton"] > 0:
-                                        gv.rs[masid][0] = gv.rs[sid][0] + gv.sd["mton"] # this is where master is scheduled
+                                        gv.rs[masid][0] = gv.rs[sid][0] + gv.sd["mton"]
                                     gv.rs[masid][1] = gv.rs[sid][1] + gv.sd["mtoff"]
                                     gv.rs[masid][3] = gv.rs[sid][3]
                             elif sid == masid: # if this is master
@@ -117,17 +124,19 @@ def timing_loop():
                                 gv.srvals[sid] = 1  # this is where master is turned on
                                 set_output()
 
-            # Check if any program is running
-            program_running = False
-            pon = None
-            for sid in range(gv.sd["nst"]):
-                if gv.rs[sid][1]:  # if any station is scheduled
-                    program_running = True
-                    pon = gv.rs[sid][3]
-                    break
+            # Get unique list of running pnum
+            pon_list = sorted({gv.rs[sid][3] for sid in range(gv.sd["nst"]) if gv.rs[sid][1] > 0})
+            program_running = bool(len(pon_list))
 
-            if pon != gv.pon: # Running program has changed
-                gv.pon = pon # Update number of running program
+            # Report newly stopped programs in this loop or elsewhere
+            p_stopped = [x for x in gv.pon_list if x not in pon_list]
+            for pnum in p_stopped:
+                report_program_stop(pnum)
+
+            gv.pon_list = pon_list # Update list of running programs
+
+            if (gv.pon not in pon_list): # Update single pon variable
+                gv.pon = pon_list[0] if program_running else None
                 report_running_program_change()
 
             if program_running:
@@ -136,14 +145,10 @@ def timing_loop():
                 ):
                     stop_onrain()  # Clear schedule for stations that do not ignore rain.
                 for sid in range(len(gv.rs)):  # loop through program schedule (gv.ps)
-                    if gv.rs[sid][2] == 0:  # skip stations with no duration
-                        continue
-                    if gv.srvals[sid]:
-                      # If station is on, decrement time remaining display
-                        if gv.ps[sid][1] > 0:  # if time is left
-                            gv.ps[sid][1] -= 1
+                    if gv.srvals[sid] and gv.ps[sid][1] > 0: # If station is on and time left
+                        gv.ps[sid][1] -= 1 # decrement time remaining display
 
-            if not program_running:
+            if not program_running: #TODO refactor into stop_stations()
                 gv.srvals = [0] * (gv.sd["nst"])
                 set_output()
                 gv.rovals = [0] * gv.sd["nst"]
@@ -175,6 +180,11 @@ def timing_loop():
                 gv.pon = None
                 report_running_program_change()
 
+            if len(gv.pon_list):
+                for pnum in gv.pon_list:
+                    report_program_stop(pnum)   
+                gv.pon_list = [] 
+
         if gv.sd["urs"]:
             check_rain()  # in helpers.py
 
@@ -202,13 +212,13 @@ class SIPApp(web.application):
 app = SIPApp(urls, globals())
 web.config.debug = False  # Improves page load speed
 store = None
-if os.path.isdir(u"/run/OSPi/sessions"):
-    store = web.session.DiskStore(u"/run/OSPi/sessions")
+if os.path.isdir("/run/OSPi/sessions"):
+    store = web.session.DiskStore("/run/OSPi/sessions")
 else:
     store = web.session.DiskStore("sessions")
 
 web.config._session = web.session.Session(
-    app, store, initializer={u"user": u"anonymous"}
+    app, store, initializer={"user": "anonymous"}
 )
 template_globals = {
     "gv": gv,
@@ -239,11 +249,7 @@ if __name__ == "__main__":
 
     import plugins
 
-    try:
-        print(_("plugins loaded:"))
-    except Exception as e:
-        print("Import plugins error", e)
-        pass
+    print(_("plugins loaded:"))
     for name in plugins.__all__:
         print(" - " + name)
     
@@ -256,7 +262,7 @@ if __name__ == "__main__":
                 gv.plugin_menu.pop(i)
     except Exception as e:
         print("Creating plugins menu", e)
-        pass
+
     tl = Thread(target=timing_loop)
     tl.daemon = True
     tl.start()
@@ -277,8 +283,8 @@ if __name__ == "__main__":
                 certificate='/usr/lib/ssl/certs/SIP.crt',
                 private_key='/usr/lib/ssl/private/SIP.key'
             )
-        except IOError as e:
-            gv.sd["htp"] = int(80)
+        except OSError as e:
+            gv.sd["htp"] = 80
             jsave(gv.sd, "sd")
             print("SSL error", e)
             restart()
