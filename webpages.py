@@ -63,7 +63,7 @@ def report_program_deleted_all():
 _program_toggled = signal("program_toggled")
 def report_program_toggle(pid, state):
     _program_toggled.send(None, pid = pid, state = state)
-        
+
 
 ### Web pages ######################
 
@@ -574,7 +574,7 @@ class change_program(ProtectedPage):
             gv.pd.append(cp)
             gv.pnames.append(cp["name"])
             report_program_added(len(gv.pd) - 1)  # send program index
-        else: # modify existing program
+        else: # modifiy existing program
             stop_stations_pid(pid)
 
             try:  # process program name
