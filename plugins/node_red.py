@@ -68,6 +68,7 @@ not_writable = [
     "plugin_data",
     "plugin_menu",
     "pw",
+    "sd",
     "upas",
     "ver_str",
     "ver_date",
@@ -615,8 +616,16 @@ class handle_requests(object):
     """
     parse request messages from node-red
     """
+    def _authorized(self):
+        """Allow local Node-RED or an authenticated client."""
+        if web.ctx.ip in ("127.0.0.1", "::1"):
+            return True
+        return check_login()
+
     def GET(self):
         """return a value from get request."""
+        if not self._authorized():
+            raise web.unauthorized()
         qdict = dict(web.input())  # Dictionary of JSON values
         if "gv" in qdict:
             attr = str(qdict["gv"])
@@ -684,6 +693,8 @@ class handle_requests(object):
 
     def POST(self):
         """Update SIP with value sent from node-red."""
+        if not self._authorized():
+            raise web.unauthorized()
         data = web.data()
         data = json.loads(data.decode("utf-8"))
 
