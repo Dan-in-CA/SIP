@@ -42,7 +42,7 @@ PW="?pw=YOUR_PASSWORD"   # omit entirely if no password is set (upas == 0)
 | GET | `/sn` | get/set a station | `sid` (1-based; `0` = all), `set_to` (1/0), `set_time` (seconds; `0` = until turned off). **Requires manual mode (`mm=1`).** |
 | GET | `/cr` | run-once program | `t=` JSON array of per-station seconds (0-based), e.g. `t=[0,300,0]` |
 | GET | `/rp` | run a saved program now | `pid` (0-based program index) |
-| GET | `/cv` | change controller values | `mm=1` → Manual mode, `mm=0` → Auto (Auto calls `clear_mm`, stopping manual stations); `en=0` (all off), `rd=<hours>` (rain delay), `rsn=1` (pause/rain stop) |
+| GET | `/cv` | change controller values | `mm=1` → Manual mode, `mm=0` → Auto (Stop manual stations); `en=0` (all off), `rd=<hours>` (rain delay), `rsn=1` (pause/rain stop) |
 | GET | `/ep` | enable/disable a program | `pid`, `enable` (1/0) |
 | GET | `/dp` | delete a program | `pid` (`-1` = all) |
 | GET | `/cp` | add/modify a program | `pid`, `v=` JSON program object |

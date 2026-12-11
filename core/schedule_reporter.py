@@ -1,25 +1,32 @@
-# Web API station schedule handler
+# Station schedule reporter
+
+# This module query the station schedule history (logs), active running stations (gv.rs[])
+# and programs planned station schedule by schedule_builder.py for a specific date.
 #
-# Used to query the station schedule history, active running stations
-# and programs planned station schedule for a specific date.
 # Primary use is by Web UI to built the station graph display.
 # Query results are cached. The cached results are cleared when related source
 # data is changed or on demand.
+#
+# When a sip event invalidate the cache data, signal "schedule_updated" is published to indicate
+# that new data can be queried.
+#
+
 
 from __future__ import annotations  # Enables Python 3.10+ syntax in Python 3.9
 
 # standard library imports
 import json
+import math
 from datetime import date, datetime, timedelta
 from threading import RLock
 
-# local module imports
+# sip module imports
 import gv
-import web
 from blinker import signal
 from helpers import prog_name, read_log
-from scheduler import prog_station_sched_date
-from webpages import ProtectedPage
+
+# local submodule imports
+from .schedule_builder import prog_station_sched_date
 
 #############################
 # Local constants and variables
@@ -70,6 +77,20 @@ def get_api_option_str(
 #
 
 
+def _fmt_dt(epoch_s: int, format: str) -> str | list | None:
+
+    if math.isinf(epoch_s) or epoch_s == None:
+        return None
+
+    dt = datetime.fromtimestamp(epoch_s, tz=gv.tz_info)
+
+    if format == "iso":
+        return dt.isoformat()
+    else:
+        utc_offset = int((dt.utcoffset() or timedelta(0)).total_seconds())
+        return [epoch_s, utc_offset]
+
+
 class _schedule_cache:
     """
     Simple Station Schedule Cache for API Schedule
@@ -83,12 +104,15 @@ class _schedule_cache:
         self._size = size
         self._verbose = False
 
+        self.schedule_updated = signal("schedule_updated")
+
         # Minimal set of signals invalidating the Web API schedule cache.
         self._monitored_signals_names = {
             "station_log_added": self._clear_today,
             "program_schedule_change": self._clear_today_onwards,
             "rain_changed": self._clear_today_onwards,
             "station_names": self._clear_today_onwards,
+            "station_start": self._clear_today,
             "station_scheduled": self._clear_today,
         }
         self._monitored_signals = {}
@@ -134,6 +158,7 @@ class _schedule_cache:
                 self._log(f"CLEAR TODAY {key}")
 
         gv.schedule_last_update_s = gv.now
+        self.schedule_updated.send()
 
     def _clear_today_onwards(self, name):
         """
@@ -152,6 +177,7 @@ class _schedule_cache:
                 self._log(f"CLEAR TODAY ONWARDS {key}")
 
         gv.schedule_last_update_s = gv.now
+        self.schedule_updated.send()
 
     def get(self, cache_key: str) -> str | None:
         """
@@ -243,8 +269,8 @@ class _schedule_cache:
 
         if val == self.verbose:
             return self._verbose
-        
-        if val: # Change verbose
+
+        if val:  # Change verbose
             self._verbose = True
             self._log("VERBOSE ON")
         else:
@@ -260,8 +286,12 @@ _sched_cache = _schedule_cache()
 # Public Functions
 #
 
+# TODO:
+# - Add formatting for parts in schedule, programNames, dstTransition (from scheduler.dst_transition())
+# - update schedule.js
 
-class api_schedule(ProtectedPage):
+
+def schedule_report(options: dict) -> str:
     """
     Simple Station Schedule Query API to be used with wep.py
     Return ended, active and planned scheduled stations for a specific date.
@@ -299,11 +329,12 @@ class api_schedule(ProtectedPage):
         - none [pNames only]: don't use any data source
         - planned: use planned program station list only for that day.
 
-    Return schedule list as [ [start, stop, sid, pid, cycle, scope, pName] ]
-    - start: start date and time with specified format (epoch or iso)
+    Return schedule list as [ [start, stop, sid, pnum, cycle, scope, pName] ]
+    - start: start date and time with specified format (epoch or iso).
     - stop: stop date and time with specified format (epoch or iso)
-    - sid: station number (0 based)
-    - pid: program index (0 based)
+        is None for a continuous running schedule.
+    - sid: station id (0 based)
+    - pnum: program number (1 based)
     - cycle: cycle number for interval programs starting at 1, otherwise 0.
         Only valid for planned station schedule.
     - scope: schedule origin :
@@ -313,183 +344,184 @@ class api_schedule(ProtectedPage):
     - pName: program name string or "Manual Mode" or "Run-once Program"
         or "Node-red Program".
 
-    Note:The returned station schedule start and stop data and time may be outside
-        the requested date if a program started before midnight or ended after
-        midnight.
+    Notes:
+    - The returned station schedule start and stop data and time may be outside
+      the requested date if a program started before midnight or ended after
+      midnight.
 
     Results are cached. Cache is cleared on data source change.
     """
 
-    def __init__(self):
-        super().__init__()
-        self.tz = gv.tz_info
+    today = date.today()
 
-    def _fmt_dt(self, epoch_s: int, format: str) -> str | list:
-        dt = datetime.fromtimestamp(epoch_s, tz=self.tz)
+    # Verbose - enable/disable cache log messages to terminal
+    verbose = get_api_option_str(options, "verbose", "", ["off", "on"])
+    if verbose == "on":
+        _sched_cache.verbose(True)
+    elif verbose == "off":
+        _sched_cache.verbose(False)
 
-        if format == "iso":
-            return dt.isoformat()
-        else:
-            utc_offset = int((dt.utcoffset() or timedelta(0)).total_seconds())
-            return [epoch_s, utc_offset]
+    # Clear data cache
+    if "clearCache" in options:
+        _sched_cache.clear()
 
-    def GET(self):
-        qDict = web.input()
-        today = date.today()
+    # Date parameter
+    date_d = today
+    if "date" in options:
+        date_str = options["date"]
+        try:
+            # %Y = 4-digit year, %m = 2-digit month, %d = 2-digit day
+            date_d = datetime.strptime(date_str, "%Y-%m-%d").date()
+        except ValueError:
+            return json.dumps({"error": "Invalid date format. Use YYYY-MM-DD."})
 
-        # Verbose - enable/disable cache log messages to terminal
-        verbose = get_api_option_str(qDict, "verbose", "", ["off", "on"])
-        if verbose == "on":
-            _sched_cache.verbose(True)
-        elif verbose == "off":
-            _sched_cache.verbose(False)
+    # Schedule Scope option
+    scope = get_api_option_str(
+        options, "scope", "merged", ["active", "all", "ended", "merged", "planned"]
+    )
 
-        # Clear data cache
-        if "clearCache" in qDict:
-            _sched_cache.clear()
+    # Program names option
+    pNames = get_api_option_str(
+        options, "pNames", "all", ["active", "all", "ended", "none", "planned"]
+    )
 
-        # Date parameter
-        date_d = today
-        if "date" in qDict:
-            date_str = qDict["date"]
-            try:
-                # %Y = 4-digit year, %m = 2-digit month, %d = 2-digit day
-                date_d = datetime.strptime(date_str, "%Y-%m-%d").date()
-            except ValueError:
-                web.header("Content-Type", "application/json")
-                return json.dumps({"error": "Invalid date format. Use YYYY-MM-DD."})
+    # Date and time format option
+    dtFormat = get_api_option_str(options, "dtFormat", "epoch", ["epoch", "iso"])
 
-        # Date and time format option
-        dtFormat = get_api_option_str(qDict, "dtFormat", "epoch", ["epoch", "iso"])
+    cache_key = _sched_cache.get_cache_key(date_d, dtFormat, scope, pNames)
 
-        # Program names option
-        pNames = get_api_option_str(
-            qDict, "pNames", "all", ["active", "all", "ended", "none", "planned"]
-        )
+    # Check if the schedule for this date is already cached
+    if data := _sched_cache.get(cache_key):
+        return data
 
-        # Schedule Scope option
-        scope = get_api_option_str(
-            qDict, "scope", "merged", ["active", "all", "ended", "merged", "planned"]
-        )
+    # Compose the station schedules for the specified date not in cache
+    data = []
+    one_day = timedelta(days=1)
+    yesterday = today - one_day
+    tomorrow = today + one_day
 
-        cache_key = _sched_cache.get_cache_key(date_d, dtFormat, scope, pNames)
+    # Get ended station schedules from log file
+    if date_d <= today and scope in ["all", "ended", "merged"]:
+        records = read_log()
+        before_date_d = date_d - one_day
+        for event in records:
+            event_date = date(*map(int, event["date"].split("-")))
 
-        # Check if the schedule for this date is already cached
-        if data := _sched_cache.get(cache_key):
-            web.header("Content-Type", "application/json")
-            return data
+            if event_date in [
+                date_d,
+                before_date_d,
+            ]:  # process desired date and unfinished schedule from previous day
+                start_s = int(
+                    datetime.strptime(
+                        event["date"] + " " + event["start"], "%Y-%m-%d %H:%M:%S"
+                    ).timestamp()
+                )
+                duration = clock_time_to_seconds(event["duration"])
+                stop_s = start_s + duration
 
-        # Compose the station schedules for the specified date not in cache
-        data = []
-        yesterday = today - timedelta(days=1)
-
-        # Get ended station schedules from log file
-        if date_d <= today and scope in ["all", "ended", "merged"]:
-            records = read_log()
-            before_date_d = date_d - timedelta(days=1)
-            for event in records:
-                event_date = date(*map(int, event["date"].split("-")))
-
-                if event_date in [
-                    date_d,
-                    before_date_d,
-                ]:  # process desired date and unfinished schedule from previous day
-                    start_s = int(
-                        datetime.strptime(
-                            event["date"] + " " + event["start"], "%Y-%m-%d %H:%M:%S"
-                        ).timestamp()
-                    )
-                    duration = clock_time_to_seconds(event["duration"])
-                    stop_s = start_s + duration
-
-                    start_d = datetime.fromtimestamp(start_s, tz=self.tz).date()
-                    stop_d = datetime.fromtimestamp(stop_s, tz=self.tz).date()
-                    if (
-                        start_d == before_date_d and stop_d != date_d
-                    ):  # skip previous day completed schedule
-                        continue
-
-                    sid = event["station"]
-                    pid = (
-                        int(event.get("program_index", None))
-                        if event.get("program_index", None) is not None
-                        else -1
-                    )
-                    cycle = 0
-                    try:
-                        adjustment = int(event.get("adjustment", -1))
-                    except (ValueError, TypeError):
-                        adjustment = -1
-                    pName = ""
-                    if pNames in ["all", "ended"]:
-                        pName = event.get("program", "")
-                        if pName == "" and pid >= 0:
-                            pName = prog_name(pid + 1)
-                    data.append(
-                        [
-                            self._fmt_dt(start_s, dtFormat),
-                            self._fmt_dt(stop_s, dtFormat),
-                            sid,
-                            pid,
-                            cycle,
-                            adjustment,
-                            "E",
-                            pName,
-                        ]
-                    )
-
-        # Get active station schedule from gv.rs[]
-        if (date_d == today or date_d == yesterday) and scope in [
-            "active",
-            "all",
-            "merged",
-        ]:
-            for sid, rs_entry in enumerate(gv.rs):
-                start_s, stop_s, _, pnum = rs_entry
-                if start_s > 0 and stop_s > 0:  # Active station schedule only
-                    pid = pnum - 1
-                    pName = prog_name(pid + 1) if pNames in ["active", "all"] else ""
-                    data.append(
-                        [
-                            self._fmt_dt(start_s, dtFormat),
-                            self._fmt_dt(stop_s, dtFormat),
-                            sid,
-                            pid,
-                            0,
-                            -1,
-                            "A",
-                            pName,
-                        ]
-                    )
-
-        # Get planned station schedule for the specified date
-        if date_d >= today and scope in ["all", "merged", "planned"]:
-            planned_sched = prog_station_sched_date(date_d)
-            now_s = gv.now
-            for s in planned_sched:
-                start_s, stop_s, sid, pnum, cycle = s
-                # Exclude schedule that started in the past, unless asked for it
-                if start_s < now_s and scope != "planned":
+                start_d = datetime.fromtimestamp(start_s, tz=gv.tz_info).date()
+                stop_d = datetime.fromtimestamp(stop_s, tz=gv.tz_info).date()
+                if (
+                    start_d == before_date_d and stop_d != date_d
+                ):  # skip previous day completed schedule
                     continue
-                pid = pnum - 1
-                pName = prog_name(pid + 1) if pNames in ["all", "planned"] else ""
+
+                sid = event["station"]
+                pnum = (
+                    int(event.get("program_index", None))
+                    if event.get("program_index", None) is not None
+                    else -1
+                )
+                cycle = 0
+                try:
+                    adjustment = int(event.get("adjustment", -1))
+                except (ValueError, TypeError):
+                    adjustment = -1
+                pName = ""
+                if pNames in ["all", "ended"]:
+                    pName = event.get("program", "")
+                    if pName == "" and pnum > 0:
+                        pName = prog_name(pnum)
                 data.append(
                     [
-                        self._fmt_dt(start_s, dtFormat),
-                        self._fmt_dt(stop_s, dtFormat),
+                        _fmt_dt(start_s, dtFormat),
+                        _fmt_dt(stop_s, dtFormat),
                         sid,
-                        pid,
+                        pnum,
                         cycle,
-                        -1,
-                        "P",
+                        adjustment,
+                        "E",
                         pName,
                     ]
                 )
 
-        # Cache the schedule for this date
-        cache_key = _sched_cache.get_cache_key(date_d, dtFormat, scope, pNames)
-        json_data = json.dumps(data)
-        _sched_cache.set(cache_key, json_data)
+    # Get active station schedule from gv.rs[]
+    if (date_d in [today, yesterday, tomorrow]) and scope in [
+        "active",
+        "all",
+        "merged",
+    ]:
+        for sid, rs_entry in enumerate(gv.rs):
+            start_s, stop_s, __, pnum = rs_entry
+            if (
+                start_s <= 0
+                or math.isinf(start_s)
+                or start_s is None
+                or stop_s <= 0
+                or pnum == 0
+            ):  # Invalid station schedule
+                continue
+            pName = prog_name(pnum) if pNames in ["active", "all"] else ""
+            data.append(
+                [
+                    _fmt_dt(start_s, dtFormat),
+                    _fmt_dt(stop_s, dtFormat),
+                    sid,
+                    pnum,
+                    0,
+                    -1,
+                    "A",
+                    pName,
+                ]
+            )
 
-        web.header("Content-Type", "application/json")
-        return json_data
+    # Get planned station schedule for the specified date
+    if date_d >= today and scope in ["all", "merged", "planned"]:
+        masid = gv.sd["mas"] - 1 if gv.sd["mas"] else None
+        masid_is_on = gv.srvals[masid] if masid is not None else 0
+        planned_sched = prog_station_sched_date(date_d)
+        now_s = gv.now
+        for s in planned_sched:
+            start_s, stop_s, sid, pnum, cycle = s
+            # Exclude schedule that started in the past, unless asked for it
+            if scope != "planned":
+                if sid == masid:
+                    # Master: Adjust start since it is dynamically scheduled
+                    # by stations_start() via timing_loop()
+                    if stop_s <= now_s:
+                        continue
+                    if masid_is_on and start_s < now_s:
+                        start_s = now_s
+                else:  # Others
+                    if start_s < now_s:
+                        continue
+            pName = prog_name(pnum) if pNames in ["all", "planned"] else ""
+            data.append(
+                [
+                    _fmt_dt(start_s, dtFormat),
+                    _fmt_dt(stop_s, dtFormat),
+                    sid,
+                    pnum,
+                    cycle,
+                    -1,
+                    "P",
+                    pName,
+                ]
+            )
+
+    # Cache the schedule for this date
+    cache_key = _sched_cache.get_cache_key(date_d, dtFormat, scope, pNames)
+    json_data = json.dumps(data)
+    _sched_cache.set(cache_key, json_data)
+
+    return json_data

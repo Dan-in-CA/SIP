@@ -1,4 +1,4 @@
-# # Program Scheduler
+# SIP Program Scheduler
 
 # This module is responsible for managing the scheduling of programs and resulting
 # stations activity in the SIP system. From program data in gv.pd[], it maintains
@@ -35,15 +35,13 @@
 from __future__ import annotations  # Enables Python 3.10+ syntax in Python 3.9
 
 # standard library imports
-import sys
 import time
-from bisect import bisect_right, insort
 from datetime import date, datetime, timedelta, tzinfo
 from datetime import time as d_time
 from operator import itemgetter
 from threading import RLock
 
-# local module imports
+# sip module imports
 import gv
 from blinker import signal
 from helpers import (
@@ -53,6 +51,9 @@ from helpers import (
     run_schedule_completed,
     station_stop_on_rain,
 )
+
+# local submodule imports
+from .time import period_datetime_to_epoch
 
 #############################
 # Local variables
@@ -201,121 +202,122 @@ def station_sched_list_to_file(filename: str) -> None:
         file.writelines(station_sched_str(period) for period in _station_sched_list)
 
 
-# ###########################
-# Period to Epoch conversion with Daylight Saving Time transition correction
-# and helpers functions
-#
-
-def _offset_s(epoch_s: int, tz: tzinfo) -> int:
-    """UTC offset in seconds of tz at the given UTC epoch second."""
-    return int(
-        (
-            datetime.fromtimestamp(epoch_s, tz).utcoffset() or timedelta(0)
-        ).total_seconds()
-    )
+# # ###########################
+# # Period to Epoch conversion with Daylight Saving Time transition correction
+# # and helpers functions
+# #
 
 
-_transition_cache: dict[tzinfo, list[tuple[int, int, int]]] = {}
-"""
-Non persistent sorted list of Time Zone related (transition epoch, offset before, offset after).
-The transition epoch is the first second with the new offset.
-Only forward transitions are cached, about one per time zone per year.
-"""
+# def utc_offset_s(epoch_s: int, tz: tzinfo) -> int:
+#     """UTC offset in seconds of tz at the given UTC epoch second."""
+#     return int(
+#         (
+#             datetime.fromtimestamp(epoch_s, tz).utcoffset() or timedelta(0)
+#         ).total_seconds()
+#     )
 
 
-def _find_transition(lo: int, hi: int, offset_s: int, tz: tzinfo) -> tuple[int, int]:
-    """
-    First UTC offset transition of tz in (lo, hi], given offset(lo) == offset_s and offset(hi) != offset_s.
-    Returns (transition epoch: first second with the new offset, new offset in seconds).
-    The transition is taken from the cache if a known transition from offset_s lies in
-    the interval, otherwise it is located by bisection to the second and added to the cache.
-    The cache assumes a single transition in the interval.
-    """
-    known = _transition_cache.setdefault(tz, [])
-    i = bisect_right(
-        known, (lo, sys.maxsize, sys.maxsize)
-    )  # first known transition after lo
-    if i < len(known) and known[i][0] <= hi and known[i][1] == offset_s:
-        return known[i][0], known[i][2]
-    while hi - lo > 1:
-        mid = (lo + hi) // 2
-        if _offset_s(mid, tz) == offset_s:
-            lo = mid
-        else:
-            hi = mid
-    new_offset_s = _offset_s(hi, tz)
-    insort(known, (hi, offset_s, new_offset_s))
-    return hi, new_offset_s
+# _transition_cache: dict[tzinfo, list[tuple[int, int, int]]] = {}
+# """
+# Non persistent sorted list of Time Zone related (transition epoch, offset before, offset after).
+# The transition epoch is the first second with the new offset.
+# Only forward transitions are cached, about one per time zone per year.
+# """
 
 
-def period_datetime_to_epoch(
-    start_dt: datetime, duration_s: int, dst_correction: bool = True
-) -> tuple[int, int]:
-    """
-    Get program start and stop UTC epoch seconds for a period starting at a timezone aware date and time.
-    - start_dt: beginning of the period as a datetime with timezone (start_dt.tzinfo), microseconds are ignored.
-      The wall clock can be inside a skipped range (forward DST transition), see below.
-    - duration_s: duration of the period in seconds, can exceed one day. A negative value is handled as 0.
-    Returns a tuple containing the period start and stop converted to UTC epoch seconds [start_s, stop_s].
-    Raises ValueError if start_dt has no timezone.
+# def dst_transition_find(lo: int, hi: int, offset_s: int, tz: tzinfo) -> tuple[int, int]:
+#     """
+#     First UTC offset transition of tz in (lo, hi], given offset(lo) == offset_s and offset(hi) != offset_s.
+#     Returns (transition epoch: first second with the new offset, new offset in seconds).
+#     The transition is taken from the cache if a known transition from offset_s lies in
+#     the interval, otherwise it is located by bisection to the second and added to the cache.
+#     The cache assumes a single transition in the interval.
+#     """
+#     known = _transition_cache.setdefault(tz, [])
+#     i = bisect_right(
+#         known, (lo, sys.maxsize, sys.maxsize)
+#     )  # first known transition after lo
+#     if i < len(known) and known[i][0] <= hi and known[i][1] == offset_s:
+#         return known[i][0], known[i][2]
+#     while hi - lo > 1:
+#         mid = (lo + hi) // 2
+#         if utc_offset_s(mid, tz) == offset_s:
+#             lo = mid
+#         else:
+#             hi = mid
+#     new_offset_s = utc_offset_s(hi, tz)
+#     insort(known, (hi, offset_s, new_offset_s))
+#     return hi, new_offset_s
 
-    With dst_correction enabled:
-    - forward UTC offset change (jump) between the start and the stop epoch:
-      the stop epoch is reduced by the overlap between the wall clock period [start, start + duration) and the
-      skipped wall clock range [jump start wall clock, jump end wall clock), so the period never ends later than the
-      requested stop wall clock, and a period ending inside the skipped range ends at the transition.
-    - forward UTC offset change (jump) with a start wall clock inside the skipped range:
-      the start wall clock does not exist; with dst_correction enabled the start epoch is the
-      end of the skipped range (the transition epoch) and the duration is reduced by the overlap with the skipped range
-      (a period ending inside the skipped range has start == stop).
-    - other cases including backward DST transitions, the period duration is unchanged.
-    """
-    tz = start_dt.tzinfo
-    if tz is None:
-        raise ValueError("start_dt must be a datetime with timezone")
-    start_dt = start_dt.replace(microsecond=0)
-    start_s = int(start_dt.timestamp())
-    duration_s = max(duration_s, 0)  # Duration can't be negative
 
-    if not dst_correction:
-        return (start_s, start_s + duration_s)
+# def period_datetime_to_epoch(
+#     start_dt: datetime, duration_s: int, dst_correction: bool = True
+# ) -> tuple[int, int]:
+#     """
+#     Get program start and stop UTC epoch seconds for a period starting at a timezone aware date and time.
+#     - start_dt: beginning of the period as a datetime with timezone (start_dt.tzinfo), microseconds are ignored.
+#       The wall clock can be inside a skipped range (forward DST transition), see below.
+#     - duration_s: duration of the period in seconds, can exceed one day. A negative value is handled as 0.
+#     Returns a tuple containing the period start and stop converted to UTC epoch seconds [start_s, stop_s].
+#     Raises ValueError if start_dt has no timezone.
 
-    start_offset_s = _offset_s(start_s, tz)
+#     With dst_correction enabled:
+#     - forward UTC offset change (jump) between the start and the stop epoch:
+#       the stop epoch is reduced by the overlap between the wall clock period [start, start + duration) and the
+#       skipped wall clock range [jump start wall clock, jump end wall clock), so the period never ends later than the
+#       requested stop wall clock, and a period ending inside the skipped range ends at the transition.
+#     - forward UTC offset change (jump) with a start wall clock inside the skipped range:
+#       the start wall clock does not exist; with dst_correction enabled the start epoch is the
+#       end of the skipped range (the transition epoch) and the duration is reduced by the overlap with the skipped range
+#       (a period ending inside the skipped range has start == stop).
+#     - other cases including backward DST transitions, the period duration is unchanged.
+#     """
+#     tz = start_dt.tzinfo
+#     if tz is None:
+#         raise ValueError("start_dt must be a datetime with timezone")
+#     start_dt = start_dt.replace(microsecond=0)
+#     start_s = int(start_dt.timestamp())
+#     duration_s = max(duration_s, 0)  # Duration can't be negative
 
-    if datetime.fromtimestamp(start_s, tz).replace(tzinfo=None) != start_dt.replace(
-        tzinfo=None
-    ):
-        # Forward transition with start wall clock in the skipped range
-        start_pre_offset_s = int(start_dt.utcoffset().total_seconds())  # type: ignore[union-attr]
-        transition_s, _ = _find_transition(
-            start_s - (start_offset_s - start_pre_offset_s),
-            start_s,
-            start_pre_offset_s,
-            tz,
-        )
-        transition_end_wall_s = transition_s + start_offset_s
-        start_wall_s = start_s + start_pre_offset_s
-        duration_s -= min(duration_s, transition_end_wall_s - start_wall_s)
-        start_s = transition_s
+#     if not dst_correction:
+#         return (start_s, start_s + duration_s)
 
-    stop_s = start_s + duration_s
-    stop_offset_s = _offset_s(stop_s, tz)
-    if stop_offset_s <= start_offset_s:  # no transition, or backward transition
-        return (start_s, stop_s)
+#     start_offset_s = utc_offset_s(start_s, tz)
 
-    # Forward transition: adjust stop epoch to avoid ending later than the requested stop wall clock
-    transition_s, new_offset_s = _find_transition(start_s, stop_s, start_offset_s, tz)
-    start_wall_s = start_s + start_offset_s
-    stop_wall_s = start_wall_s + duration_s
-    transition_start_wall_s = transition_s + start_offset_s
-    transition_end_wall_s = transition_s + new_offset_s
-    overlap_s = max(
-        0,
-        min(stop_wall_s, transition_end_wall_s)
-        - max(start_wall_s, transition_start_wall_s),
-    )
+#     if datetime.fromtimestamp(start_s, tz).replace(tzinfo=None) != start_dt.replace(
+#         tzinfo=None
+#     ):
+#         # Forward transition with start wall clock in the skipped range
+#         start_pre_offset_s = int(start_dt.utcoffset().total_seconds())  # type: ignore[union-attr]
+#         transition_s, _ = dst_transition_find(
+#             start_s - (start_offset_s - start_pre_offset_s),
+#             start_s,
+#             start_pre_offset_s,
+#             tz,
+#         )
+#         transition_end_wall_s = transition_s + start_offset_s
+#         start_wall_s = start_s + start_pre_offset_s
+#         duration_s -= min(duration_s, transition_end_wall_s - start_wall_s)
+#         start_s = transition_s
 
-    return (start_s, stop_s - overlap_s)
+#     stop_s = start_s + duration_s
+#     stop_offset_s = utc_offset_s(stop_s, tz)
+#     if stop_offset_s <= start_offset_s:  # no transition, or backward transition
+#         return (start_s, stop_s)
+
+#     # Forward transition: adjust stop epoch to avoid ending later than the requested stop wall clock
+#     transition_s, new_offset_s = dst_transition_find(start_s, stop_s, start_offset_s, tz)
+#     start_wall_s = start_s + start_offset_s
+#     stop_wall_s = start_wall_s + duration_s
+#     transition_start_wall_s = transition_s + start_offset_s
+#     transition_end_wall_s = transition_s + new_offset_s
+#     overlap_s = max(
+#         0,
+#         min(stop_wall_s, transition_end_wall_s)
+#         - max(start_wall_s, transition_start_wall_s),
+#     )
+
+#     return (start_s, stop_s - overlap_s)
 
 
 # ###########################
@@ -324,6 +326,8 @@ def period_datetime_to_epoch(
 
 
 _program_schedule_change = signal("program_schedule_change")
+
+
 def _report_program_schedule_change():
     """
     Send blinker signal indicating that a new program schedule has been created.
@@ -335,6 +339,7 @@ def _report_program_schedule_change():
 # Signal events receivers functions
 #
 
+
 def _prog_sched_on_new_day(name: str) -> None:
     """
     Re-schedule all programs on new day or system (re)start.
@@ -343,6 +348,7 @@ def _prog_sched_on_new_day(name: str) -> None:
     _prog_sched_add_program()
     _prog_station_sched_restart()
     _report_program_schedule_change()
+
 
 _sch_new_day = signal("new_day")
 _sch_new_day.connect(_prog_sched_on_new_day)
@@ -357,6 +363,7 @@ def _prog_sched_on_program_added(name: str, pid: int) -> None:
     _prog_station_sched_start()
     _report_program_schedule_change()
 
+
 _sch_program_added = signal("program_added")
 _sch_program_added.connect(_prog_sched_on_program_added)
 
@@ -370,6 +377,7 @@ def _prog_sched_on_program_change(name: str, pid: int) -> None:
     _prog_sched_add_program(pid)
     _prog_station_sched_start()
     _report_program_schedule_change()
+
 
 _sch_program_change = signal("program_change")
 _sch_program_change.connect(_prog_sched_on_program_change)
@@ -387,6 +395,7 @@ def _prog_sched_on_program_deleted(name: str, pid: int) -> None:
     _prog_station_sched_start()
     _report_program_schedule_change()
 
+
 _sch_program_deleted = signal("program_deleted")
 _sch_program_deleted.connect(_prog_sched_on_program_deleted)
 
@@ -398,6 +407,7 @@ def _prog_sched_on_program_deleted_all(name: str) -> None:
     _prog_station_sched_stop()
     _prog_and_station_sched_remove_running_program()
     _report_program_schedule_change()
+
 
 _sch_program_deleted = signal("program_deleted_all")
 _sch_program_deleted.connect(_prog_sched_on_program_deleted_all)
@@ -414,6 +424,7 @@ def _prog_sched_on_program_toggled(name: str, pid: int, state: bool) -> None:
         _prog_sched_remove_program(pid)  # Disabled
     _prog_station_sched_start()
     _report_program_schedule_change()
+
 
 _sch_program_toggled = signal("program_toggled")
 _sch_program_toggled.connect(_prog_sched_on_program_toggled)
@@ -452,6 +463,7 @@ def _prog_sched_on_value_change(name, values, **kw):
         _report_program_schedule_change()
         return
 
+
 _sch_value_change = signal("value_change")
 _sch_value_change.connect(_prog_sched_on_value_change)
 
@@ -469,6 +481,7 @@ def _prog_sched_rain_delay_change(name, **kw):
         _prog_station_sched_start()
     _report_program_schedule_change()
 
+
 _sch_rain_delay_change = signal("rain_delay_change")
 _sch_rain_delay_change.connect(_prog_sched_rain_delay_change)
 
@@ -481,6 +494,7 @@ def _prog_sched_system_option_change(name, **kw):
     _prog_sched_add_program()
     _prog_station_sched_start()
     _report_program_schedule_change()
+
 
 _sch_system_option_change = signal("option_change")
 _sch_system_option_change.connect(_prog_sched_system_option_change)
@@ -552,7 +566,7 @@ def _prog_data_to_prog_sched(
     if not any(p["duration_sec"]):
         return periods  # skip program without any station duration
 
-    if start_s is None: # Default to now
+    if start_s is None:  # Default to now
         start_s = round(time.time())
 
     start_d = datetime.fromtimestamp(start_s, tz=tz).date()
@@ -719,9 +733,6 @@ def _prog_sched_to_station_sched(p_sched: list, from_s: int) -> list:
             if sid == masid:
                 continue  # this is master station
 
-            if gv.halted[sid]:
-                continue  # station was halted by stop_stations()
-
             # station not scheduled in this program
             if not (p["station_mask"][b] & 1 << s):
                 continue  # station not scheduled in this program
@@ -788,8 +799,7 @@ def _station_sched_to_running_sched(s_sched: list, from_s: int) -> bool:
         On running station schedule overlap, report active schedule completed without
         interrupting the station.
       - Update running schedule ( gv.rs[] ).
-      - Update Web UI display ( gv.ps[] )
-      - Report station activation ( scheduled )
+      - Report station scheduled
     """
     start, stop, sid, pnum, _ = s_sched
 
@@ -812,17 +822,95 @@ def _station_sched_to_running_sched(s_sched: list, from_s: int) -> bool:
         return False
 
     if gv.rs[sid][3] != 0:  # Changing a running station schedule
-        run_schedule_completed(sid, gv.rs[sid][0], from_s, gv.rs[sid][3], False)
+        run_schedule_completed(gv.rs[sid][0], from_s, sid, gv.rs[sid][3], False)
 
     # **new station schedule **
     gv.rs[sid] = [start, stop, duration, pnum]
-
-    # update gv.ps for display
-    gv.ps[sid] = [pnum, duration]
-
     report_station_scheduled(sid + 1)  # station activation event
 
     return True
+
+
+def _add_master_to_station_sched(station_sched: list, mas_state: int = 0) -> list:
+    """
+    Add generated master station schedule to station schedule list.
+    Adjust station schedule start time if mton < 0 keeping end time
+
+    Args:
+        sched: station schedule period list (sorted or not)
+        mas_state: master station initial state (0 / 1)
+
+    Return:
+        Station schedule with Master schedule period list
+
+    Period list = [ [start_s, stop_s, sid, pnum, cycle] ]
+    """
+
+    masid = gv.sd["mas"] - 1 if gv.sd["mas"] else None
+
+    if masid is None or not len(station_sched):
+        return station_sched
+
+    nbrd = gv.sd["nbrd"]
+
+    sid_activate_master = [0] * (gv.sd["nbrd"] * 8)
+    for b in range(nbrd):
+        mo_byte = gv.sd["mo"][b]
+        for s in range(8):
+            sid = b * 8 + s
+            if mo_byte & (1 << s) and sid != masid:
+                sid_activate_master[sid] = 1
+
+    station_sched.sort(key=itemgetter(0, 1, 2, 3))
+
+    mton = gv.sd["mton"]
+    mtoff = gv.sd["mtoff"]
+    mton_gap = max(0, mton)  # gap between master stop and next station start
+    mas_sched = []
+    mas_is_on = mas_state
+    mas_start_s = 0
+    mas_stop_s = 0
+    mas_pnum = 0
+    mas_cycle = 0
+
+    for s in range(len(station_sched)):
+        s_start_s, s_stop_s, sid, s_pnum, s_cycle = station_sched[s]
+        if sid == masid or not sid_activate_master[sid]:
+            continue
+
+        if (
+            mas_stop_s < (s_start_s + mton_gap) and mas_stop_s > 0
+        ):  # Master schedule ended
+            # Save previous master schedule
+            mas_sched.append([mas_start_s, mas_stop_s, masid, mas_pnum, mas_cycle])
+            mas_is_on = 0
+
+        # Adjust station start (push forward) if negative turn on delay. Duration wil be reduced
+        if mton < 0:
+            if mas_is_on:  # Partial delay if master already on
+                s_new_start_s = max(s_start_s, mas_start_s - mton)
+            else:  # Full delay
+                s_new_start_s = s_start_s - mton
+            station_sched[s] = [s_new_start_s, s_stop_s, sid, s_pnum, s_cycle]
+
+        # Schedule master
+        if not mas_is_on:  # Master output is not on
+            mas_is_on = 1  # Fist station starting the master schedule
+            mas_pnum = s_pnum  # Retain the station pnum
+            mas_cycle = s_cycle
+            if mton < 0:  # Master has a negative delay
+                mas_start_s = s_start_s  # Master start time is now
+            else:  # Schedule master for later activation
+                mas_start_s = s_start_s + mton
+
+        mas_stop_s = max(mas_stop_s, s_stop_s + mtoff)
+
+    # End of station schedule list
+    if mas_is_on:  # Add the ongoing master schedule
+        mas_sched.append([mas_start_s, mas_stop_s, masid, mas_pnum, mas_cycle])
+
+    station_sched.extend(mas_sched)
+    return station_sched
 
 
 ##############################
@@ -920,7 +1008,9 @@ def prog_station_sched_date(date_d: date) -> list:
     if not system_enabled_in_auto_mode():
         return []  # System is not enabled in auto mode, no upcoming station schedule
 
-    start_s = int(datetime.combine(date_d, datetime.min.time()).timestamp())
+    start_s = int(
+        datetime.combine(date_d, datetime.min.time(), tzinfo=gv.tz_info).timestamp()
+    )
 
     # Get all program schedules for the specified date
     prog_sched = _prog_data_to_prog_sched_all(start_s)
@@ -929,6 +1019,9 @@ def prog_station_sched_date(date_d: date) -> list:
     station_sched = []
     for p_sched in prog_sched:
         station_sched.extend(_prog_sched_to_station_sched(p_sched, start_s))
+
+    # add master schedule
+    station_sched = _add_master_to_station_sched(station_sched)
 
     # sort all schedules by start, stop, pnum
     station_sched.sort(key=itemgetter(0, 1, 2, 3))

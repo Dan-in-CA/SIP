@@ -1,18 +1,37 @@
 
 # standard library imports
 import ast
-import datetime
 import json
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 # local module imports
 import gv
 import i18n  # noqa: F401
 import web
 from blinker import signal
-from gpio_pins import set_output
-from helpers import *
+from core import (
+    schedule_report,
+)
+from helpers import (
+    check_login,
+    get_cpu_temp,
+    get_input,
+    jsave,
+    password_hash,
+    read_log,
+    reboot,
+    report_rain_delay_change,
+    restart,
+    run_once,
+    run_program,
+    signin_form,
+    station_schedule_end_time,
+    station_schedule_set,
+    stations_stop,
+    stations_stop_on_rain,
+    stations_stop_pid,
+)
 from i18n import _
 
 from sip import template_render
@@ -131,14 +150,17 @@ class change_values(ProtectedPage):
         qdict = web.input()
         if ("rsn" in qdict 
             and qdict["rsn"] == "1"
-            and gv.pon
             ):       
-            stop_stations()
+            stations_stop()
             raise web.seeother("/")
         elif "en" in qdict and qdict["en"] == "0":
-            stop_stations()
-        if "mm" in qdict and qdict["mm"] == "0":
-            clear_mm() #TODO refactor into stop_stations()
+            stations_stop()
+
+        if ("mm" in qdict
+            and qdict["mm"] == "0"
+            and gv.sd["mm"]): # Exiting manual mode
+            stations_stop()
+
         if "rd" in qdict:        
             if qdict["rd"]:
                 rd = int(float(qdict["rd"]))
@@ -147,7 +169,7 @@ class change_values(ProtectedPage):
                     gv.sd["rdst"] = round(gv.now + rd * 3600)
                     report_rain_delay_change()
                 if rd:
-                    stop_onrain()
+                    stations_stop_on_rain()
             else:
                 if gv.sd["rd"] or gv.sd["rdst"]:
                     gv.sd["rd"] = 0
@@ -448,7 +470,10 @@ class change_options(ProtectedPage):
 
 
 class get_set_station(ProtectedPage):
-    """Return a page containing a number representing the state of a station or all stations if 0 is entered as station number."""
+    """
+    Return a page containing a number representing the state of a station or
+    all stations if 0 is entered as station number.
+    """
 
     def GET(self):
         qdict = web.input()
@@ -472,38 +497,22 @@ class get_set_station(ProtectedPage):
                 return _("Station ") + str(sid + 1) + _(" not found.")
         elif gv.sd["mm"]:
             if set_to:  # if station is turning on
-                if gv.sd["seq"]:
-                    if gv.sd["mas"] and snmo: # if a master is set #TODO refactor into stop_stations()
-                        for i in range(gv.sd["nst"]):  # clear running stations
-                            if i != gv.sd["mas"] - 1:  # if not master
-                                gv.srvals[i] = 0
-                                gv.rs[i] = [0, 0, 0, 0]
-                                gv.ps[i] = [0, 0]
-                        set_output()
-                        sb_byte = (gv.sd["mas"] - 1) // 8
-                        gv.sbits[sb_byte] = 1 << (gv.sd["mas"] - 1) % 8
-                        for b in range(len(gv.sbits)):
-                            if b != sb_byte:
-                                gv.sbits[b] = 0
+                if gv.sd["seq"]: # Stop all running stations
+                    if gv.sd["mas"] and snmo: # if a master is set 
+                        stations_stop(exclude_master = True)
                     else:
-                      stop_stations()
-                gv.rs[sid][0] = gv.now  # set start time to current time
+                        stations_stop()
+                start_s = gv.now  # set start time to current time
                 if set_time > 0:  # if an optional duration time is given
-                    gv.rs[sid][2] = set_time
-                    gv.rs[sid][1] = (
-                        gv.rs[sid][0] + set_time
-                    )  # stop time = start time + duration
-                else:
-                    gv.rs[sid][1] = float("inf")  # type: ignore # stop time = infinity
-                gv.rs[sid][3] = 99  # set program index
-                gv.ps[sid][1] = set_time
-                gv.sd["bsy"] = 1
-                report_station_scheduled(sid+1)
+                    stop_s = start_s + set_time
+                else: # continuous
+                    stop_s = float("inf")  
+                station_schedule_set(sid, start_s, stop_s, 99)
                 time.sleep(1)
             else:  # If station is turning off
-                gv.rs[sid][1] = gv.now + 1
+                station_schedule_end_time(sid, gv.now + 1)
                 if gv.sd["mas"]:
-                    gv.rs[gv.sd["mas"] - 1][1] = gv.now + 1
+                    station_schedule_end_time(gv.sd["mas"] - 1, gv.now + 1)
                 time.sleep(1)
             raise web.seeother("/")
         else:
@@ -525,6 +534,7 @@ class change_runonce(ProtectedPage):
     def GET(self):
         qdict = web.input()
         if not gv.sd["en"]:  # check operation status
+            raise web.seeother("/")
             return
         gv.rovals = json.loads(qdict["t"])     
         run_once()
@@ -548,13 +558,6 @@ class modify_program(ProtectedPage):
         prog = []
         if pid != -1:
             mp = gv.pd[pid]  # Modified program
-            #TODO: Remove if rel_m not used
-            # if mp["type"] == "interval": 
-            #     # Convert absolute to relative days remaining for display
-            #     rel_rem = (
-            #         ((mp["day_mask"]) + mp["interval_base_day"])
-            #         - (gv.dse % mp["interval_base_day"])
-            #     ) % mp["interval_base_day"]
             p_name = mp["name"]
             prog = str(mp).replace(" ", "") #  strip out spaces
         return template_render.modify(pid, prog, p_name) # type: ignore
@@ -574,8 +577,8 @@ class change_program(ProtectedPage):
             gv.pd.append(cp)
             gv.pnames.append(cp["name"])
             report_program_added(len(gv.pd) - 1)  # send program index
-        else: # modifiy existing program
-            stop_stations_pid(pid)
+        else: # modify existing program
+            stations_stop_pid(pid)
 
             try:  # process program name
                 gv.pnames[pid] = cp["name"]
@@ -612,12 +615,12 @@ class delete_program(ProtectedPage):
 
         # stop stations and report before delete then save
         if pid == "-1": # delete all programs
-            stop_stations()
+            stations_stop()
             report_program_deleted_all()
             del gv.pd[:]
             del gv.pnames[:]
         else:  # single program deleted
-            stop_stations_pid(pid)
+            stations_stop_pid(pid)
             report_program_deleted(pid)
             del gv.pd[pid]
             del gv.pnames[pid]
@@ -696,7 +699,8 @@ class api_status(ProtectedPage):
                     sid = bid * 8 + s
                     sn = sid + 1
                     sname = gv.snames[sid]
-                    sbit = (gv.sbits[bid] >> s) & 1
+                    start_s, stop_s, __,pnum = gv.rs[sid]
+                    state = gv.srvals[sid]
                     irbit = (gv.sd["ir"][bid] >> s) & 1
                     status = {
                         "station": sid,
@@ -708,7 +712,7 @@ class api_status(ProtectedPage):
                         "name": sname,
                     }
                     if gv.sd["en"] == 1:
-                        if sbit:
+                        if state:
                             status["status"] = "on"
                         if not irbit:
                             if gv.sd["rd"] != 0:
@@ -719,31 +723,32 @@ class api_status(ProtectedPage):
                             status["master"] = 1
                             status["reason"] = "master"
                         else:
-                            rem = gv.ps[sid][1]
-                            if rem > 65536:
-                                rem = 0
-
-                            id_nr = gv.ps[sid][0]
+                            if stop_s == float("inf"): # Continuous
+                                rem = None
+                            elif start_s > gv.now: # Not started yet
+                                rem = min(max(stop_s - start_s, 0), 65536)
+                            else:
+                                rem = min(max(stop_s - gv.now, 0), 65536) # Running
                             if (gv.pon 
                                 and not gv.pon > len(gv.pnames)                                
                                 ):
                                 pname = gv.pnames[gv.pon - 1]
                             else:
-                                pname = "P" + str(id_nr)                            
-                            if id_nr == 255 or id_nr == 99:
+                                pname = "P" + str(pnum)                            
+                            if pnum == 255 or pnum == 99:
                                 pname = "Manual Mode"
-                            if id_nr == 254 or id_nr == 98:
+                            if pnum == 254 or pnum == 98:
                                 pname = "Run-once Program"
-                            if id_nr == 254 or id_nr == 100:
+                            if pnum == 254 or pnum == 100:
                                 pname = "Node-red Program"
 
-                            if sbit:
+                            if state:
                                 status["status"] = "on"
                                 status["reason"] = "program"
                                 status["programName"] = pname
                                 status["remaining"] = rem
                             else:
-                                if gv.ps[sid][0] == 0:
+                                if pnum == 0:
                                     status["status"] = "off"
                                 else:
                                     status["status"] = "waiting"
@@ -945,3 +950,14 @@ class rain_sensor_state(ProtectedPage):
         web.header("Content-Type", "application/json")
         return gv.sd["rs"]
          
+
+class schedule_api(ProtectedPage):
+    """
+    Simple Station Schedule Query API
+    Return ended, active and planned scheduled stations for a specific date.
+    """
+    def GET(self):
+        qDict = web.input()
+        web.header("Content-Type", "application/json")
+        return schedule_report(qDict)
+

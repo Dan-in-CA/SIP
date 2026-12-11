@@ -108,7 +108,9 @@ if sd["pigpio"]:
 else:
     use_pigpio = False
 
-from helpers import days_since_epoch, get_system_zoneinfo, load_programs, station_names
+from helpers.programs import load_programs
+from helpers.stations import station_names
+from helpers.time import days_since_epoch, get_system_zoneinfo
 
 rn = 0
 day_ord = 0
@@ -156,7 +158,7 @@ use_gpio_pins = True
 cputemp = ""
 pin_map = []
 platform = ""
-pon_list = []
+pon_dict = {}
 restarted = 1
 schedule_last_update_s = 0
 

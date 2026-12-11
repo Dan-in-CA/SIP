@@ -8,7 +8,7 @@ const apiScheduleField = Object.freeze({
     START: 0,
     STOP: 1,
     SID: 2,
-	PID: 3,
+	PNUM: 3,
 	CYCLE: 4,  
 	ADJUSTMENT: 5,
 	SCOPE: 6,
@@ -108,10 +108,10 @@ function displaySchedule(schedule) {
 					var barWidth = Math.max(0.05,Math.min(relativeEnd, 60)/60 - barStart);
 					var programClass;
 					var idx;						
-					if (schedule[s].program_index == 99 || schedule[s].program_index == 98) {
+					if (schedule[s].program_number == 99 || schedule[s].program_number == 98) {
 						programClass = "programManual";						
 					} else {
-						programClass = "program" + (parseInt(schedule[s].program_index))%10;
+						programClass = "program" + (parseInt(schedule[s].program_number))%10;
 					}
 					programsUsed[schedule[s].program] = programClass;
 					var markerClass = (schedule[s].date == undefined ? "schedule" : "history");
@@ -150,38 +150,49 @@ function updateSchedule() {
 	jQuery.getJSON("/api/schedule?date=" + displayDate, function(apiSchedule) {
 		for (let i in apiSchedule) {
 			// Convert to the format used by displaySchedule()
-			const startEpoch = apiSchedule[i][apiScheduleField.START][apiScheduleEpochField.EPOCH];
-			const startUTCOffset = - apiSchedule[i][apiScheduleField.START][apiScheduleEpochField.UTC_OFFSET];
-			const stopEpoch = apiSchedule[i][apiScheduleField.STOP][apiScheduleEpochField.EPOCH];
-			const stopUTCOffset = - apiSchedule[i][apiScheduleField.STOP][apiScheduleEpochField.UTC_OFFSET];
+			const startField = apiSchedule[i][apiScheduleField.START];
+			const stopField = apiSchedule[i][apiScheduleField.STOP];
 
-			const durationSec = stopEpoch - startEpoch;
+			const startEpoch = startField ? startField[apiScheduleEpochField.EPOCH] : null;
+			const startUTCOffset = startField ? -startField[apiScheduleEpochField.UTC_OFFSET] : 0;
+			const stopEpoch = stopField ? stopField[apiScheduleEpochField.EPOCH] : null;
+			const stopUTCOffset = stopField ? -stopField[apiScheduleEpochField.UTC_OFFSET] : 0;
+
+			// Skip entries without a valid start time
+			if (startEpoch === null) {
+				continue;
+			}
+
+			const isContinuous = (stopEpoch === null);
 
 			// From epoch to local device time at midnight on display date
 			const midnightUTCdDateEpoch = dateToEpochMidnightUTC(displayDate);
 			const startDateSec = (startEpoch - (midnightUTCdDateEpoch + startUTCOffset));
-			const stopDateSec = (stopEpoch - (midnightUTCdDateEpoch + stopUTCOffset));
+			const stopDateSec = isContinuous
+				? 24 * 60 * 60
+				: (stopEpoch - (midnightUTCdDateEpoch + stopUTCOffset));
 
 			// Display bar - clip to start and end of day
 			const startBarDateSec = Math.max(startDateSec, 0);
-			const stopBarDateSec = Math.min(stopDateSec, 24*60*60);
-			const durationBarDateSec = stopBarDateSec - startBarDateSec;
+			const stopBarDateSec = Math.min(stopDateSec, 24 * 60 * 60);
+			const durationBarDateSec = Math.max(stopBarDateSec - startBarDateSec, 0);
 
 			// Label - Add recurrent program cycle number
-			let label = ""
+			let label = "";
 			const cycle = apiSchedule[i][apiScheduleField.CYCLE];
 			if (cycle > 0) {
 				label += "cycle " + cycle + ", ";
 			}
 
 			// Label - Normalize start for time display
-			let startDisplaySec =  startDateSec;
+			let startDisplaySec = startDateSec;
 			let yesterday = "";
 			if (startDateSec < 0) {
-				startDisplaySec = startDateSec + 24*60*60;
+				startDisplaySec = startDateSec + 24 * 60 * 60;
 				yesterday = " D-1";
 			}
-			label += "at " + toClockHMS(startDisplaySec) + yesterday + " for " + toClockHMS(durationSec, true);
+			const durationText = isContinuous ? "continuous" : toClockHMS(stopEpoch - startEpoch, true);
+			label += "at " + toClockHMS(startDisplaySec) + yesterday + " for " + durationText;
 
 			// Label - Add Adjustment
 			const adjustment =  apiSchedule[i][apiScheduleField.ADJUSTMENT];
@@ -191,7 +202,7 @@ function updateSchedule() {
 
 			schedule.push({ // data for creating home page program display
 				program : apiSchedule[i][apiScheduleField.PNAME], // program name
-				program_index : apiSchedule[i][apiScheduleField.PID], //program number
+				program_number : apiSchedule[i][apiScheduleField.PNUM], //program number
 				station : apiSchedule[i][apiScheduleField.SID], // station index
 				start : startBarDateSec, // start time, seconds since midnight
 				duration : durationBarDateSec, // duration in seconds

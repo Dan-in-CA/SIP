@@ -26,7 +26,7 @@ urls = [
     "/api/status", "webpages.api_status",
     "/api/log", "webpages.api_log",
     "/api/plugins", "webpages.plugin_data",
-    "/api/schedule", "api_schedule.api_schedule",
+    "/api/schedule", "webpages.schedule_api",
     "/login",  "webpages.login",
     "/logout", "webpages.logout",
     "/restart", "webpages.sw_restart",

@@ -101,7 +101,7 @@ gv.output_srvals_lock   a mutex used whenever gv.output_srvals must be accessed 
 gv.plugin_data          dictionary (index by plugin root web prefix) to hold plugin data.
 gv.plugin_menu   [M]    list to hold a 2 element list for each plugin to be added to menu on home page (['menu text', 'url'])
 gv.plugin_scripts       list of strings representing the script file names (e.g. 'myPlugInScript.js') to be injected into base.html
-gv.pon_list             list of currently running program(s)
+gv.pon_dict             list of currently running program(s)
 # gv.ver_str            software rev number (string)
 gv.ver_date             date of release (string)
 
@@ -118,18 +118,19 @@ option_change           a setting on the Options page has been changed
 program_change          a program has been edited
 program_deleted         a program has been deleted
 program_toggled         a program has been enabled or disabled
-program_schedule_change the program schedule of stations to run from now today was updated
-program_start       a program is now associated with a running station 
-program_stop      a program is no longer associated with a running station
+program_schedule_change the program schedule of stations to run today was updated
+program_started         a program is now associated with a running station 
+program_completed       a program is no longer associated with a running station
 rain_changed            indicates that a rain sensor has changed
 rain_delay_change       manual rain delay has been set or ended (check sd["rd"])
 rebooted                the hardware has been rebooted
 restarted               SIP software has restarted
 restarting              SIP software is re-starting
-running_program_change  a program has started or stopped running (check gv.pon) (DEPRECATED)
+running_program_change  a program has started or stopped running (check gv.pon) (DEPRECATED - replaced by program_started / program_completed)
 station_completed       a station run has ended
 station_log_added       a station log message has been added to the logfile
 station_names           station names have been changed
 stations_scheduled      a program is started (Scheduled or "run now"), or station is manually started (check gv.srvals for stations set to run))
+schedule_updated        indicate that a sip event changed the past (station log), present (gv.rs[]) or future (programmed) station schedule
 value_change            a controller value has changed (see controller values above)
 zone_change             GPIO pins are activated according to gv.srvals

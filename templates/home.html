@@ -85,6 +85,21 @@ $code:
             let classes = "noNewline stationStatus station_" + station.status;
             switch (station.reason) {
                 case "program" :
+                    statusHoldOverCount = 4
+                    if (station.remaining === null) {
+                        switch (station.status) {
+                            case "off" :
+                                display = $:{json.dumps(_('Off'), ensure_ascii=False)};
+                                break
+                            case "on" :
+                                display = $:{json.dumps(_('On'), ensure_ascii=False)};
+                                break
+                            case "waiting" :
+                                display = $:{json.dumps(_('Waiting'), ensure_ascii=False)};
+                                break
+                        }
+                        break
+                    }
                     let minutes = Math.floor(station.remaining / 60);
                     let seconds = Math.floor(station.remaining - 60*minutes);
                     if (minutes < 10) {minutes = "0"+minutes;}
@@ -111,7 +126,6 @@ $code:
                     } else {
                         display = "(" + minutes+":"+seconds + ")";
                     }
-                    statusHoldOverCount = 4
                     break;
                 case "master" :
                     classes += " master";
@@ -304,13 +318,12 @@ $if gv.sd['mm']:
     <div id="manualmode">
         <table id="stations" class="stationList">
         $# Manual program control formatting
-        $for bid in range(0, gv.sd['nbrd']):
-            $for s in range(0,8):
-                $ sid = bid*8 + s;
-                $ sbit = (gv.sbits[bid]>>s)&1
+        $for bid in range(gv.sd['nbrd']):
+            $for s in range(8):
+                $ sid = bid * 8 + s;
+                $ sbit = gv.srvals[sid]
                 $ show = (gv.sd['show'][bid]>>s)&1
                 $ revals = gv.srvals
-                $revals.reverse()
                 
                 $if show == 1:
                     <tr>
@@ -321,7 +334,10 @@ $if gv.sd['mm']:
                             $else:
                                 <td class="master station_off">$_('Off (Master)')</td>   
                         $else:
-                            $ rem = gv.ps[sid][1]
+                            $if gv.rs[sid][1] == float("inf"):
+                                $ rem = 0
+                            $else:
+                                $ rem = gv.rs[sid][1] - gv.rs[sid][0]
                             $if rem > 65536:
                                 $ rem = 0
                             <td class="station_running noNewline">
@@ -374,10 +390,10 @@ $else:
                 <td class="scheduleTick scheduleHeader">${'23:00' if tf else '11 PM'}</td>
             </tr>
             $ odd = 1
-            $for bid in range(0, gv.sd['nbrd']):
-                $for s in range(0,8):
-                    $ sid = bid*8 + s;
-                    $ sn = sid + 1
+            $for bid in range(gv.sd['nbrd']):
+                $for s in range(8):
+                    $ sid = bid * 8 + s;
+                    $ snum = sid + 1
                     $ show = (gv.sd['show'][bid]>>s)&1
                     $if show == 1:
                         <tr class="stationSchedule ${'odd' if odd else 'even'}" id='schedule${sid}' data="${sid}">
