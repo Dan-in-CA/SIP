@@ -152,7 +152,7 @@ def dst_transition(date_d: date, tz=gv.tz_info) -> tuple[int, int, int]:
     begin_offset = utc_offset_s(begin_s, tz)
     end_offset = utc_offset_s(end_s, tz)
 
-    if begin_offset <= end_offset:  # no transition, or backward transition
+    if begin_offset == end_offset:  # no transition
         return (0, begin_offset, end_offset)
 
     transition_s, end_offset = dst_transition_find(begin_s, end_s, begin_offset, tz)

@@ -27,6 +27,7 @@ from helpers import prog_name, read_log
 
 # local submodule imports
 from .schedule_builder import prog_station_sched_date
+from .time import dst_transition
 
 #############################
 # Local constants and variables
@@ -70,6 +71,25 @@ def get_api_option_str(
     """
     value = str(options.get(parameter, "")).lower()
     return value if value in values else default
+
+
+class uniqueStringTable:
+    """Built a list of unique string with unique id"""
+    def __init__(self, start_id: int = 0):
+        self._to_id = {}
+        self._next_id = start_id
+
+    def add(self, text: str) -> int:
+        clean = text.strip()
+        item_id = self._to_id.get(clean)
+        if item_id is None:
+            item_id = self._next_id
+            self._to_id[text] = item_id
+            self._next_id += 1
+        return item_id
+
+    def export(self) -> list:
+        return [[item_id, text] for text, item_id in self._to_id.items()]
 
 
 ##############################
@@ -286,10 +306,6 @@ _sched_cache = _schedule_cache()
 # Public Functions
 #
 
-# TODO:
-# - Add formatting for parts in schedule, programNames, dstTransition (from scheduler.dst_transition())
-# - update schedule.js
-
 
 def schedule_report(options: dict) -> str:
     """
@@ -307,8 +323,8 @@ def schedule_report(options: dict) -> str:
     - date: YYYY-MM-DD (default: today)
     - dtFormat: Device time date and time format.
         Values: {epoch, iso}. Default: epoch.
-    - pNames: add program names to the schedule based on scope.
-        Values: {active, all, ended, none, planned}. Default: all.
+    - pNames: add program names to the schedule.
+        Values: {off, on}, Default: on
     - scope: control the data source included in the response
         Values: {active, all, ended, merged, planned}. Default: merged.
     - verbose: print cache logs messages to terminal. For testing only.
@@ -319,43 +335,50 @@ def schedule_report(options: dict) -> str:
         - epoch: List of integers containing
             [ UTC epoch seconds , ISO UTC offset seconds],
         - iso: ISO 8601 format with timezone offset string
-    - pNames and scope:
+    - scope:
         - all: all data sources schedules and program names without filtering
             duplicate
         - ended: use data from station ended stored in the logfile
         - merged [scope only]: combined the data sources from
             logfile (past / ended), running stations (present / active)
             and planned program station list (future) avoiding duplicates
-        - none [pNames only]: don't use any data source
         - planned: use planned program station list only for that day.
 
-    Return schedule list as [ [start, stop, sid, pnum, cycle, scope, pName] ]
-    - start: start date and time with specified format (epoch or iso).
-    - stop: stop date and time with specified format (epoch or iso)
-        is None for a continuous running schedule.
-    - sid: station id (0 based)
-    - pnum: program number (1 based)
-    - cycle: cycle number for interval programs starting at 1, otherwise 0.
-        Only valid for planned station schedule.
-    - scope: schedule origin :
-        "E" = Ended (log entries),
-        "A" = Active running stations,
-        "P" = Planned program schedule.
-    - pName: program name string or "Manual Mode" or "Run-once Program"
-        or "Node-red Program".
+    Returns a JSON structure with the following sections:
+        - schedule: list of schedule
+            [ [start, stop, sid, pnum, cycle, scope, pUID] ]
+            - start: start date and time with specified format (epoch or iso).
+            - stop: stop date and time with specified format (epoch or iso)
+                is None for a continuous running schedule.
+            - sid: station id (0 based)
+            - pnum: program number (1 based)
+            - cycle: cycle number for interval programs starting at 1, otherwise 0.
+                Only valid for planned station schedule.
+            - scope: schedule origin :
+                "E" = Ended (log entries),
+                "A" = Active running stations,
+                "P" = Planned program schedule.
+            - pUID: unique ID for the program name (pName)
+        - programNames: list of program names with unique ID
+            [pUID, pName]
+            - pName: program name string or "Manual Mode" or "Run-once Program"
+                or "Node-red Program".            - 
+        - dstTransition: Daylight Saving Time transition information.
+            [epoch, begin, end]
+            - epoch: the UTC epoch second when the DST transition occurred in that day.
+                Equal 0 if no DST transition
+            - begin: UTC offset at the beginning of the transition
+            - end: UTC offset at the end of the transition
 
     Notes:
-    - The returned station schedule start and stop data and time may be outside
+    - The returned station schedule start and stop epoch may be outside
       the requested date if a program started before midnight or ended after
       midnight.
 
-    Results are cached. Cache is cleared on data source change.
+    Results are cached. Cache data are cleared on data source change.
     """
-
-    today = date.today()
-
     # Verbose - enable/disable cache log messages to terminal
-    verbose = get_api_option_str(options, "verbose", "", ["off", "on"])
+    verbose = get_api_option_str(options, "verbose", "off", ["off", "on"])
     if verbose == "on":
         _sched_cache.verbose(True)
     elif verbose == "off":
@@ -366,6 +389,7 @@ def schedule_report(options: dict) -> str:
         _sched_cache.clear()
 
     # Date parameter
+    today = date.today()
     date_d = today
     if "date" in options:
         date_str = options["date"]
@@ -381,9 +405,7 @@ def schedule_report(options: dict) -> str:
     )
 
     # Program names option
-    pNames = get_api_option_str(
-        options, "pNames", "all", ["active", "all", "ended", "none", "planned"]
-    )
+    pNames = get_api_option_str(options, "pNames", "on", ["off", "on"])
 
     # Date and time format option
     dtFormat = get_api_option_str(options, "dtFormat", "epoch", ["epoch", "iso"])
@@ -396,6 +418,8 @@ def schedule_report(options: dict) -> str:
 
     # Compose the station schedules for the specified date not in cache
     data = []
+    prog_uname_list = uniqueStringTable()
+    prog_name_uid = 0
     one_day = timedelta(days=1)
     yesterday = today - one_day
     tomorrow = today + one_day
@@ -437,11 +461,10 @@ def schedule_report(options: dict) -> str:
                     adjustment = int(event.get("adjustment", -1))
                 except (ValueError, TypeError):
                     adjustment = -1
-                pName = ""
-                if pNames in ["all", "ended"]:
-                    pName = event.get("program", "")
-                    if pName == "" and pnum > 0:
-                        pName = prog_name(pnum)
+                pName = event.get("program", "")
+                if pName == "" and pnum > 0:
+                    pName = prog_name(pnum)
+                prog_name_uid = prog_uname_list.add(pName)
                 data.append(
                     [
                         _fmt_dt(start_s, dtFormat),
@@ -451,7 +474,7 @@ def schedule_report(options: dict) -> str:
                         cycle,
                         adjustment,
                         "E",
-                        pName,
+                        prog_name_uid,
                     ]
                 )
 
@@ -471,7 +494,7 @@ def schedule_report(options: dict) -> str:
                 or pnum == 0
             ):  # Invalid station schedule
                 continue
-            pName = prog_name(pnum) if pNames in ["active", "all"] else ""
+            prog_name_uid = prog_uname_list.add(prog_name(pnum))
             data.append(
                 [
                     _fmt_dt(start_s, dtFormat),
@@ -481,7 +504,7 @@ def schedule_report(options: dict) -> str:
                     0,
                     -1,
                     "A",
-                    pName,
+                    prog_name_uid,
                 ]
             )
 
@@ -505,7 +528,7 @@ def schedule_report(options: dict) -> str:
                 else:  # Others
                     if start_s < now_s:
                         continue
-            pName = prog_name(pnum) if pNames in ["all", "planned"] else ""
+            prog_name_uid = prog_uname_list.add(prog_name(pnum))
             data.append(
                 [
                     _fmt_dt(start_s, dtFormat),
@@ -515,13 +538,20 @@ def schedule_report(options: dict) -> str:
                     cycle,
                     -1,
                     "P",
-                    pName,
+                    prog_name_uid,
                 ]
             )
 
+    # format results sections
+    data_store = {}
+    data_store["schedule"] = data
+    if pNames:
+        data_store["programNames"] = prog_uname_list.export()
+    data_store["dstTransition"] = dst_transition(date_d)
+
     # Cache the schedule for this date
     cache_key = _sched_cache.get_cache_key(date_d, dtFormat, scope, pNames)
-    json_data = json.dumps(data)
+    json_data = json.dumps(data_store)
     _sched_cache.set(cache_key, json_data)
 
     return json_data

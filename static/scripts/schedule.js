@@ -3,8 +3,8 @@ var displayScheduleDate = new Date(Date.now() + tzDiff);
 
 // Local constants
 
-/** Web schedule API field index definition**/
-const apiScheduleField = Object.freeze({
+/** Web schedule API schedule field index definition**/
+const scheduleField = Object.freeze({
     START: 0,
     STOP: 1,
     SID: 2,
@@ -12,13 +12,26 @@ const apiScheduleField = Object.freeze({
 	CYCLE: 4,  
 	ADJUSTMENT: 5,
 	SCOPE: 6,
-	PNAME: 7
+	PNAME_UID: 7
 });
 
-/** Web schedule API start and stop epoch field index definition**/
-const apiScheduleEpochField = Object.freeze({
+/** Web schedule API schedule start and stop epoch field index definition**/
+const scheduleEpochField = Object.freeze({
     EPOCH: 0,
     UTC_OFFSET: 1
+});
+
+/** Web schedule API progNamesUID field index definition**/
+const progNamesUIDField = Object.freeze({
+    UID: 0,
+    PNAME: 1
+});
+
+/** Web schedule API dstTransition field index definition**/
+const dstTransitionField = Object.freeze({
+    EPOCH: 0,
+    BEGIN_UTC_OFFSET: 1,
+	END_UTC_OFFSET: 2
 });
 
 
@@ -148,15 +161,20 @@ function updateSchedule() {
 	var schedule = [];
 
 	jQuery.getJSON("/api/schedule?date=" + displayDate, function(apiSchedule) {
-		for (let i in apiSchedule) {
-			// Convert to the format used by displaySchedule()
-			const startField = apiSchedule[i][apiScheduleField.START];
-			const stopField = apiSchedule[i][apiScheduleField.STOP];
+		const scheduleList = apiSchedule["schedule"]
+		const progNamesUIDList = apiSchedule["programNames"]
+		//const dstTransition = apiSchedule["dstTransition"]
 
-			const startEpoch = startField ? startField[apiScheduleEpochField.EPOCH] : null;
-			const startUTCOffset = startField ? -startField[apiScheduleEpochField.UTC_OFFSET] : 0;
-			const stopEpoch = stopField ? stopField[apiScheduleEpochField.EPOCH] : null;
-			const stopUTCOffset = stopField ? -stopField[apiScheduleEpochField.UTC_OFFSET] : 0;
+		for (const s of scheduleList) {
+			
+			// Convert to the format used by displaySchedule()
+			const startField = s[scheduleField.START];
+			const stopField = s[scheduleField.STOP];
+
+			const startEpoch = startField ? startField[scheduleEpochField.EPOCH] : null;
+			const startUTCOffset = startField ? -startField[scheduleEpochField.UTC_OFFSET] : 0;
+			const stopEpoch = stopField ? stopField[scheduleEpochField.EPOCH] : null;
+			const stopUTCOffset = stopField ? -stopField[scheduleEpochField.UTC_OFFSET] : 0;
 
 			// Skip entries without a valid start time
 			if (startEpoch === null) {
@@ -179,7 +197,7 @@ function updateSchedule() {
 
 			// Label - Add recurrent program cycle number
 			let label = "";
-			const cycle = apiSchedule[i][apiScheduleField.CYCLE];
+			const cycle = s[scheduleField.CYCLE];
 			if (cycle > 0) {
 				label += "cycle " + cycle + ", ";
 			}
@@ -195,15 +213,23 @@ function updateSchedule() {
 			label += "at " + toClockHMS(startDisplaySec) + yesterday + " for " + durationText;
 
 			// Label - Add Adjustment
-			const adjustment =  apiSchedule[i][apiScheduleField.ADJUSTMENT];
+			const adjustment =  s[scheduleField.ADJUSTMENT];
 			if 	(adjustment > 0)  {
 				label += ", adjusted " + adjustment + "%";
-			}	
+			}
+
+			// Program names
+			const pUID = s[scheduleField.PNAME_UID];
+			const progUID = progNamesUIDList ? progNamesUIDList[pUID][progNamesUIDField.UID] : null;
+			let pName = null;
+			if ( pUID === progUID ) {
+				pName = progNamesUIDList ? progNamesUIDList[pUID][progNamesUIDField.PNAME] : null;
+			}
 
 			schedule.push({ // data for creating home page program display
-				program : apiSchedule[i][apiScheduleField.PNAME], // program name
-				program_number : apiSchedule[i][apiScheduleField.PNUM], //program number
-				station : apiSchedule[i][apiScheduleField.SID], // station index
+				program : pName, // program name
+				program_number : s[scheduleField.PNUM], //program number
+				station : s[scheduleField.SID], // station index
 				start : startBarDateSec, // start time, seconds since midnight
 				duration : durationBarDateSec, // duration in seconds
 				label : label // additional info as string
