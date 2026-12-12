@@ -3,14 +3,13 @@
 import calendar
 import datetime
 import json
-import string
 import time
 
 # local module imports
-from helpers import get_cpu_temp, check_login #  , password_hash
 import gv  # Gain access to sip's settings
-from urls import urls  # Gain access to sip's URL list
 import web
+from helpers import check_login, get_cpu_temp, get_duration, password_hash
+from urls import urls  # Gain access to sip's URL list
 from webpages import ProtectedPage, WebPage
 
 ##############
@@ -68,6 +67,17 @@ class cur_settings(ProtectedPage):  # /jc
         web.header(b"Access-Control-Allow-Origin", b"*")
         web.header(b"Content-Type", b"application/json")
         web.header(b"Cache-Control", b"no-cache")
+        sbits = [
+            sum(1 << sid for sid, val in enumerate(gv.srvals[b * 8 : (b + 1) * 8]) if val)
+            for b in range(gv.sd["nbrd"])
+            ] + [0]
+
+        ps = [] 
+        for sid in range(len(gv.rs)):
+            start_s, stop_s, __,pnum = gv.rs[sid]
+            duration, _ = get_duration(start_s, stop_s) 
+            ps.append([pnum, duration])
+
 # fmt: off
         jsettings = {
             u"devt": gv.now,
@@ -78,8 +88,8 @@ class cur_settings(ProtectedPage):  # /jc
             u"mm": gv.sd[u"mm"],
             u"rdst": gv.sd[u"rdst"],
             u"loc": gv.sd[u"loc"],
-            u"sbits": gv.sbits,
-            u"ps": gv.ps,
+            u"sbits": sbits,
+            u"ps": gv.ps, # TODO Future : ps,
             u"lrun": gv.lrun,
             u"ct": get_cpu_temp(),
             u"tu": gv.sd[u"tu"]
@@ -171,7 +181,7 @@ class get_logs(ProtectedPage):  # /jl
 
                 pid = int(pid)
                 station = int(event[u"station"])
-                duration = string.split(event[u"duration"], ":")
+                duration = str.split(event[u"duration"], ":")
                 duration = (int(duration[0]) * 60) + int(duration[1])
                 timestamp = (
                     int(
@@ -196,7 +206,7 @@ class get_logs(ProtectedPage):  # /jl
             with open(u"./data/log.json") as logf:
                 records = logf.readlines()
             return records
-        except IOError:
+        except OSError:
             return []
 
 

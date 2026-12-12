@@ -1,7 +1,7 @@
 #!/usr/bin/python
-# encoding: utf-8
 
 # standard library imports
+import builtins
 import gettext
 import json
 import locale
@@ -14,7 +14,7 @@ try:
     with open("./data/sd.json", "r") as sdf:
         sd_temp = json.load(sdf)
 except:
-    pass
+    sd_temp = {}
 
 try:
     sd_lang = sd_temp["lang"]
@@ -40,7 +40,7 @@ languages = {
 
 def get_system_lang():
     """Return default system locale language"""
-    lc, encoding = locale.getdefaultlocale()
+    lc, _ = locale.getdefaultlocale()
     if lc:
         return lc
     else:
@@ -70,5 +70,7 @@ try:
     if sys.version_info.major == 2:
         install_kwargs['unicode'] = True
     gettext.translation("sip_messages", localedir, languages=[ui_lang]).install(**install_kwargs)
-except IOError:
+except OSError:
     pass
+
+_ = builtins.__dict__["_"]

@@ -48,6 +48,8 @@ $code:
     let progNames = Array.from($:{gv.pnames});
     let h = 0;
     let w = 100;
+    var scheduleLastUpdate = ""
+    var statusHoldOverCount = 0 // keep faster status update waiting incoming schedule refresh
     
     function formatLogline(log) {
         let lrsid = lrun[0], lrpid = lrun[1], lrdur = lrun[2], lret = lrun[3];
@@ -63,18 +65,41 @@ $code:
             pname = $:{json.dumps(_('Run Once Program'), ensure_ascii=False)};
         }
         
-
         let runDate = (new Date(lret * 1000)).toString(); // + timezoneSuffix; //dk
         return snames[lrsid] + $:{json.dumps(_(' ran '), ensure_ascii=False)} + pname + $:{json.dumps(_(' for '), ensure_ascii=False)} + (lrdur / 60>>0) + "m" + (lrdur % 60) + "s" + $:{json.dumps(_(' on '), ensure_ascii=False)} + runDate;
     }
 
     function updateStatus(status) {
-        let display, updateInterval = 30000;
+        let display, updateInterval;
+        let updatedScheduleLastUpdate = status[0]["scheduleLastUpdate"]
+        let updatedDevTzOffset = status[0]["tzOffset"] * 1000
+        let updatedCliTzOffset = new Date().getTimezoneOffset() * 60 * 1000;
+        if (updatedDevTzOffset != devTzOffset || updatedCliTzOffset != cliTzOffset){
+            devTzOffset = updatedDevTzOffset;
+            cliTzOffset = updatedCliTzOffset;
+            tzDiff = cliTzOffset - devTzOffset;
+        }
+
         for (let s=0; s<status.length; s++) {
             let station = status[s];
             let classes = "noNewline stationStatus station_" + station.status;
             switch (station.reason) {
                 case "program" :
+                    statusHoldOverCount = 4
+                    if (station.remaining === null) {
+                        switch (station.status) {
+                            case "off" :
+                                display = $:{json.dumps(_('Off'), ensure_ascii=False)};
+                                break
+                            case "on" :
+                                display = $:{json.dumps(_('On'), ensure_ascii=False)};
+                                break
+                            case "waiting" :
+                                display = $:{json.dumps(_('Waiting'), ensure_ascii=False)};
+                                break
+                        }
+                        break
+                    }
                     let minutes = Math.floor(station.remaining / 60);
                     let seconds = Math.floor(station.remaining - 60*minutes);
                     if (minutes < 10) {minutes = "0"+minutes;}
@@ -101,7 +126,6 @@ $code:
                     } else {
                         display = "(" + minutes+":"+seconds + ")";
                     }
-                    updateInterval = 1000;
                     break;
                 case "master" :
                     classes += " master";
@@ -126,14 +150,20 @@ $code:
                 .removeClass()
                 .addClass(classes);
         }
+        if (statusHoldOverCount > 0) {
+            updateInterval = 1000;
+            statusHoldOverCount -= 1;
+        } else {
+            updateInterval = 30000;
+        }
         setTimeout(statusTimer,updateInterval);
-        if (updateInterval > 1000) {
-
-            displayProgram();
+        if ( updatedScheduleLastUpdate != scheduleLastUpdate) {
+            scheduleLastUpdate = updatedScheduleLastUpdate
+            updateSchedule();
         }
     }
     function statusTimer() {
-        jQuery.getJSON("/api/status", updateStatus)
+        jQuery.getJSON("/api/status", updateStatus);
     }
 
     function countdownTimer(el) {
@@ -237,17 +267,17 @@ $code:
 
         jQuery("button#pPrev").click(function() {
             displayScheduleDate.setDate(displayScheduleDate.getDate() - 1);
-            displayProgram();
+            updateSchedule();
         });
         jQuery("button#pToday").click(function() {
             let day = new Date(Date.now() + tzDiff);
             displayScheduleDate.setDate(day.getDate());
             displayScheduleDate.setMonth(day.getMonth());
-            displayProgram();
+            updateSchedule();
         });
         jQuery("button#pNext").click(function() {
             displayScheduleDate.setDate(displayScheduleDate.getDate() + 1);
-            displayProgram();
+            updateSchedule();
         });
 
         jQuery(".countdown").each(function() {
@@ -288,13 +318,12 @@ $if gv.sd['mm']:
     <div id="manualmode">
         <table id="stations" class="stationList">
         $# Manual program control formatting
-        $for bid in range(0, gv.sd['nbrd']):
-            $for s in range(0,8):
-                $ sid = bid*8 + s;
-                $ sbit = (gv.sbits[bid]>>s)&1
+        $for bid in range(gv.sd['nbrd']):
+            $for s in range(8):
+                $ sid = bid * 8 + s;
+                $ sbit = gv.srvals[sid]
                 $ show = (gv.sd['show'][bid]>>s)&1
                 $ revals = gv.srvals
-                $revals.reverse()
                 
                 $if show == 1:
                     <tr>
@@ -305,7 +334,10 @@ $if gv.sd['mm']:
                             $else:
                                 <td class="master station_off">$_('Off (Master)')</td>   
                         $else:
-                            $ rem = gv.ps[sid][1]
+                            $if gv.rs[sid][1] == float("inf"):
+                                $ rem = 0
+                            $else:
+                                $ rem = gv.rs[sid][1] - gv.rs[sid][0]
                             $if rem > 65536:
                                 $ rem = 0
                             <td class="station_running noNewline">
@@ -358,10 +390,10 @@ $else:
                 <td class="scheduleTick scheduleHeader">${'23:00' if tf else '11 PM'}</td>
             </tr>
             $ odd = 1
-            $for bid in range(0, gv.sd['nbrd']):
-                $for s in range(0,8):
-                    $ sid = bid*8 + s;
-                    $ sn = sid + 1
+            $for bid in range(gv.sd['nbrd']):
+                $for s in range(8):
+                    $ sid = bid * 8 + s;
+                    $ snum = sid + 1
                     $ show = (gv.sd['show'][bid]>>s)&1
                     $if show == 1:
                         <tr class="stationSchedule ${'odd' if odd else 'even'}" id='schedule${sid}' data="${sid}">
