@@ -23,7 +23,7 @@ from threading import RLock
 # sip module imports
 import gv
 from blinker import signal
-from helpers import prog_name, read_log
+from helpers import prog_name, read_log, time_str_to_seconds
 
 # local submodule imports
 from .schedule_builder import prog_station_sched_date
@@ -41,27 +41,6 @@ CACHE_MAX_SIZE = 15  # max number of cached dates and options
 # TODO: Some functions could be moved to helpers.py for reusability.
 
 
-def clock_time_to_seconds(time_str: str) -> int:
-    """
-    Convert clock time string as HH:MM:SS, MM:SS or SS to total seconds
-    """
-    try:
-        parts = time_str.split(":")
-        if len(parts) > 3:
-            raise ValueError(f"Invalid time format: {time_str}")
-        duration = 0
-        for i in range(0, len(parts), 1):
-            k = int(parts[i])
-            if 0 <= k <= 59:
-                duration = duration * 60 + k
-            else:
-                raise ValueError(f"Invalid time format: {time_str}")
-        return duration
-    except (ValueError, TypeError, AttributeError):
-        # Gracefully handle non-strings, None values, or non-numeric text
-        return 0
-
-
 def get_api_option_str(
     options: dict, parameter: str, default: str, values: list
 ) -> str:
@@ -73,8 +52,29 @@ def get_api_option_str(
     return value if value in values else default
 
 
+def get_api_option_bool(
+    options: dict, parameter: str, default: bool | None = None
+) -> bool | None:
+    """
+    Get API validated parameter value from a case insensitive option boolean.
+    - True equivalents are ["true", "1", "on"]
+    - False equivalents are ["false", "0", "off"]
+
+    Return default value if invalid or not present (default: None)
+    """
+    value = str(options.get(parameter, None)).lower()
+    if value is None:
+        return None
+    if value in ["true", "1", "on"]:
+        return True
+    if value in ["false", "0", "off"]:
+        return False
+    return default
+
+
 class uniqueStringTable:
     """Built a list of unique string with unique id"""
+
     def __init__(self, start_id: int = 0):
         self._to_id = {}
         self._next_id = start_id
@@ -116,6 +116,7 @@ class _schedule_cache:
     Simple Station Schedule Cache for API Schedule
     Cache data for specific dates and options.
     The cache is cleared when the underlying schedule data sources change.
+    Todays schedule is not cached if system is disabled or in manual mode
     """
 
     def __init__(self, size: int = CACHE_MAX_SIZE):
@@ -165,7 +166,6 @@ class _schedule_cache:
         """
         Clear today cached items
         """
-        self._cache_collector()
         today = date.today()
         with self._cache_lock:
             keys_to_remove = [
@@ -177,14 +177,14 @@ class _schedule_cache:
                 del self._cache[key]
                 self._log(f"CLEAR TODAY {key}")
 
-        gv.schedule_last_update_s = gv.now
-        self.schedule_updated.send()
+        if len(keys_to_remove):
+            gv.schedule_update = gv.now
+            self.schedule_updated.send()
 
     def _clear_today_onwards(self, name):
         """
         Clear cached items starting from today
         """
-        self._cache_collector()
         today = date.today()
         with self._cache_lock:
             keys_to_remove = [
@@ -196,8 +196,9 @@ class _schedule_cache:
                 del self._cache[key]
                 self._log(f"CLEAR TODAY ONWARDS {key}")
 
-        gv.schedule_last_update_s = gv.now
-        self.schedule_updated.send()
+        if len(keys_to_remove):
+            gv.schedule_update = gv.now
+            self.schedule_updated.send()
 
     def get(self, cache_key: str) -> str | None:
         """
@@ -210,20 +211,21 @@ class _schedule_cache:
             if cache_key in self._cache:
                 self._cache[cache_key]["hit"] += 1
                 self._cache[cache_key]["last_access"] = datetime.now()
-                self._log(f"RETRIEVE {cache_key}")
+                self._log(f"GET - RETRIEVE {cache_key}")
                 return self._cache[cache_key]["data"]
             else:
-                self._log(f"MISSING {cache_key}")
+                self._log(f"GET - MISSING {cache_key}")
                 return None
 
     def get_cache_key(
-        self, date_d: date, dtFormat: str, scope: str, pNames: str
+        self, date_d: date, dtFormat: str, scope: str, pNames: bool | None
     ) -> str:
         """
         Return the cache key used based on the Web API date, scope, pName
         and dtFormat options.
         """
-        return f"{date_d.strftime('%Y-%m-%d')}_{scope}_{pNames}_{dtFormat}"
+        pNames_str = "withPNames" if pNames else "noPNames"
+        return f"{date_d.strftime('%Y-%m-%d')}_{scope}_{pNames_str}_{dtFormat}"
 
     def set(self, cache_key: str, data: str) -> None:
         """
@@ -232,6 +234,12 @@ class _schedule_cache:
         and oldest last access time.
         """
         self._cache_collector()
+
+        if ( gv.sd["en"] == 0
+            and datetime.strptime(cache_key.split("_")[0], "%Y-%m-%d").date() == date.today()
+        ): # Don't cache data if system is disabled
+            self._log(f"SET - NOT CACHED {cache_key}")
+            return
 
         with self._cache_lock:
             while cache_key not in self._cache and len(self._cache) >= self._size:
@@ -245,14 +253,14 @@ class _schedule_cache:
                     ),
                 )
                 del self._cache[oldest]
-                self._log(f"REMOVE {oldest}")
+                self._log(f"SET - REMOVE {oldest}")
 
             self._cache[cache_key] = {
                 "data": data,
                 "hit": 0,
                 "last_access": datetime.now(),
             }
-            self._log(f"ADD {cache_key}")
+            self._log(f"SET - ADD {cache_key}")
 
     def _start_listening(self):
         """Connect to monitored signals"""
@@ -287,7 +295,7 @@ class _schedule_cache:
         if val is None:
             return self._verbose
 
-        if val == self.verbose:
+        if val == self._verbose:
             return self._verbose
 
         if val:  # Change verbose
@@ -310,12 +318,12 @@ _sched_cache = _schedule_cache()
 def schedule_report(options: dict) -> str:
     """
     Simple Station Schedule Query API to be used with wep.py
-    Return ended, active and planned scheduled stations for a specific date.
+    Return past, active and upcoming scheduled stations for a specific date.
 
     Station schedule periods data sources:
-       ended:    logfile
-       active:   gv.rs[]
-       planned:  program station scheduler
+       past:      logfile
+       active:    gv.rs[]
+       upcoming:  program station scheduler
 
     Query parameters:
     - clearCache: If present, clear schedule cache before responding.
@@ -326,7 +334,9 @@ def schedule_report(options: dict) -> str:
     - pNames: add program names to the schedule.
         Values: {off, on}, Default: on
     - scope: control the data source included in the response
-        Values: {active, all, ended, merged, planned}. Default: merged.
+        Values: {active, active-upcoming, all, past, past-active, past-active-upcoming,
+        upcoming, planned}.
+        Default: past-active-upcoming.
     - verbose: print cache logs messages to terminal. For testing only.
         Values: {off, on}, Default: off
 
@@ -336,17 +346,20 @@ def schedule_report(options: dict) -> str:
             [ UTC epoch seconds , ISO UTC offset seconds],
         - iso: ISO 8601 format with timezone offset string
     - scope:
-        - all: all data sources schedules and program names without filtering
-            duplicate
-        - ended: use data from station ended stored in the logfile
-        - merged [scope only]: combined the data sources from
+        - active: currently running stations
+        - active-upcoming: regroup the active and upcoming stations
+        - all: all data sources schedules without filtering duplicate
+        - past: use data from station events stored in the logfile
+        - past-active: combine ended and active stations events
+        - past-active-upcoming: combined the data sources from
             logfile (past / ended), running stations (present / active)
-            and planned program station list (future) avoiding duplicates
+            and planned program station list (upcoming / future) avoiding duplicates
         - planned: use planned program station list only for that day.
+        - upcoming: planned program station starting from now.
 
     Returns a JSON structure with the following sections:
         - schedule: list of schedule
-            [ [start, stop, sid, pnum, cycle, scope, pUID] ]
+            [ [start, stop, sid, pnum, cycle, adjustment, scope, pUID] ]
             - start: start date and time with specified format (epoch or iso).
             - stop: stop date and time with specified format (epoch or iso)
                 is None for a continuous running schedule.
@@ -354,6 +367,7 @@ def schedule_report(options: dict) -> str:
             - pnum: program number (1 based)
             - cycle: cycle number for interval programs starting at 1, otherwise 0.
                 Only valid for planned station schedule.
+            - adjustment: ratio of the effective over planned duration in percents
             - scope: schedule origin :
                 "E" = Ended (log entries),
                 "A" = Active running stations,
@@ -362,7 +376,7 @@ def schedule_report(options: dict) -> str:
         - programNames: list of program names with unique ID
             [pUID, pName]
             - pName: program name string or "Manual Mode" or "Run-once Program"
-                or "Node-red Program".            - 
+                or "Node-red Program".            -
         - dstTransition: Daylight Saving Time transition information.
             [epoch, begin, end]
             - epoch: the UTC epoch second when the DST transition occurred in that day.
@@ -378,11 +392,8 @@ def schedule_report(options: dict) -> str:
     Results are cached. Cache data are cleared on data source change.
     """
     # Verbose - enable/disable cache log messages to terminal
-    verbose = get_api_option_str(options, "verbose", "off", ["off", "on"])
-    if verbose == "on":
-        _sched_cache.verbose(True)
-    elif verbose == "off":
-        _sched_cache.verbose(False)
+    verbose = get_api_option_bool(options, "verbose", None)
+    _sched_cache.verbose(verbose)
 
     # Clear data cache
     if "clearCache" in options:
@@ -401,11 +412,23 @@ def schedule_report(options: dict) -> str:
 
     # Schedule Scope option
     scope = get_api_option_str(
-        options, "scope", "merged", ["active", "all", "ended", "merged", "planned"]
+        options,
+        "scope",
+        "past-active-upcoming",
+        [
+            "active",
+            "active-upcoming",
+            "all",
+            "past",
+            "past-active",
+            "past-active-upcoming",
+            "planned",
+            "upcoming",
+        ],
     )
 
     # Program names option
-    pNames = get_api_option_str(options, "pNames", "on", ["off", "on"])
+    pNames = get_api_option_bool(options, "pNames", True)
 
     # Date and time format option
     dtFormat = get_api_option_str(options, "dtFormat", "epoch", ["epoch", "iso"])
@@ -424,8 +447,13 @@ def schedule_report(options: dict) -> str:
     yesterday = today - one_day
     tomorrow = today + one_day
 
-    # Get ended station schedules from log file
-    if date_d <= today and scope in ["all", "ended", "merged"]:
+    # Get **past** station schedules from log file
+    if date_d <= today and scope in [
+        "all",
+        "past",
+        "past-active",
+        "past-active-upcoming",
+    ]:
         records = read_log()
         before_date_d = date_d - one_day
         for event in records:
@@ -440,7 +468,7 @@ def schedule_report(options: dict) -> str:
                         event["date"] + " " + event["start"], "%Y-%m-%d %H:%M:%S"
                     ).timestamp()
                 )
-                duration = clock_time_to_seconds(event["duration"])
+                duration = time_str_to_seconds(event["duration"])
                 stop_s = start_s + duration
 
                 start_d = datetime.fromtimestamp(start_s, tz=gv.tz_info).date()
@@ -461,10 +489,13 @@ def schedule_report(options: dict) -> str:
                     adjustment = int(event.get("adjustment", -1))
                 except (ValueError, TypeError):
                     adjustment = -1
-                pName = event.get("program", "")
-                if pName == "" and pnum > 0:
-                    pName = prog_name(pnum)
-                prog_name_uid = prog_uname_list.add(pName)
+                if pNames:
+                    pName = event.get("program", "")
+                    if pName == "" and pnum > 0:
+                        pName = prog_name(pnum)
+                    prog_name_uid = prog_uname_list.add(pName)
+                else:
+                    prog_name_uid = 0
                 data.append(
                     [
                         _fmt_dt(start_s, dtFormat),
@@ -478,11 +509,13 @@ def schedule_report(options: dict) -> str:
                     ]
                 )
 
-    # Get active station schedule from gv.rs[]
+    # Get **active** station schedule from gv.rs[]
     if (date_d in [today, yesterday, tomorrow]) and scope in [
         "active",
+        "active-upcoming",
         "all",
-        "merged",
+        "past-active",
+        "past-active-upcoming",
     ]:
         for sid, rs_entry in enumerate(gv.rs):
             start_s, stop_s, __, pnum = rs_entry
@@ -494,7 +527,10 @@ def schedule_report(options: dict) -> str:
                 or pnum == 0
             ):  # Invalid station schedule
                 continue
-            prog_name_uid = prog_uname_list.add(prog_name(pnum))
+            if pNames:
+                prog_name_uid = prog_uname_list.add(prog_name(pnum))
+            else:
+                prog_name_uid = 0
             data.append(
                 [
                     _fmt_dt(start_s, dtFormat),
@@ -508,27 +544,32 @@ def schedule_report(options: dict) -> str:
                 ]
             )
 
-    # Get planned station schedule for the specified date
-    if date_d >= today and scope in ["all", "merged", "planned"]:
-        masid = gv.sd["mas"] - 1 if gv.sd["mas"] else None
-        masid_is_on = gv.srvals[masid] if masid is not None else 0
+    # Get **upcoming / planned** station schedule for the specified date
+    if date_d >= today and scope in [
+        "active-upcoming",
+        "all",
+        "past-active-upcoming",
+        "planned",
+        "upcoming",
+    ]:
         planned_sched = prog_station_sched_date(date_d)
         now_s = gv.now
         for s in planned_sched:
             start_s, stop_s, sid, pnum, cycle = s
             # Exclude schedule that started in the past, unless asked for it
-            if scope != "planned":
-                if sid == masid:
-                    # Master: Adjust start since it is dynamically scheduled
-                    # by stations_start() via timing_loop()
-                    if stop_s <= now_s:
-                        continue
-                    if masid_is_on and start_s < now_s:
-                        start_s = now_s
-                else:  # Others
+            if scope != "planned": 
+                if stop_s <= now_s:
+                    continue
+                if date_d == today and not gv.sd["en"]: 
+                    # keep schedules that would start immediately by adjusting the start time
+                    start_s = max(start_s, now_s)                    
+                else:
                     if start_s < now_s:
                         continue
-            prog_name_uid = prog_uname_list.add(prog_name(pnum))
+            if pNames:
+                prog_name_uid = prog_uname_list.add(prog_name(pnum))
+            else:
+                prog_name_uid = 0
             data.append(
                 [
                     _fmt_dt(start_s, dtFormat),
@@ -542,14 +583,14 @@ def schedule_report(options: dict) -> str:
                 ]
             )
 
-    # format results sections
+    # Assemble sections
     data_store = {}
     data_store["schedule"] = data
     if pNames:
         data_store["programNames"] = prog_uname_list.export()
     data_store["dstTransition"] = dst_transition(date_d)
 
-    # Cache the schedule for this date
+    # Cache this date schedule
     cache_key = _sched_cache.get_cache_key(date_d, dtFormat, scope, pNames)
     json_data = json.dumps(data_store)
     _sched_cache.set(cache_key, json_data)

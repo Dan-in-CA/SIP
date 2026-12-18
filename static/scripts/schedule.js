@@ -1,9 +1,11 @@
 // Global vars
+
+/** Timezone adjusted browser date and time */
 var displayScheduleDate = new Date(Date.now() + tzDiff);
 
 // Local constants
 
-/** Web schedule API schedule field index definition**/
+/** Web schedule API schedule field index definition */
 const scheduleField = Object.freeze({
     START: 0,
     STOP: 1,
@@ -15,19 +17,19 @@ const scheduleField = Object.freeze({
 	PNAME_UID: 7
 });
 
-/** Web schedule API schedule start and stop epoch field index definition**/
+/** Web schedule API schedule start and stop epoch field index definition */
 const scheduleEpochField = Object.freeze({
     EPOCH: 0,
     UTC_OFFSET: 1
 });
 
-/** Web schedule API progNamesUID field index definition**/
+/** Web schedule API progNamesUID field index definition */
 const progNamesUIDField = Object.freeze({
     UID: 0,
     PNAME: 1
 });
 
-/** Web schedule API dstTransition field index definition**/
+/** Web schedule API dstTransition field index definition */
 const dstTransitionField = Object.freeze({
     EPOCH: 0,
     BEGIN_UTC_OFFSET: 1,
@@ -35,10 +37,13 @@ const dstTransitionField = Object.freeze({
 });
 
 
+/** Display Schedule Marker update */
+const DISPLAY_SCHEDULE_UPDATE_INTERVAL = 60000;
+
 // Helper functions
 
 
-/** Return ISO-8601 formatted date string **/
+/** Return ISO-8601 formatted date string */
 function toXSDate(d) {
 	var r = d.getFullYear() + "-" +
 			(d.getMonth() < 9 ? "0" : "") + (d.getMonth()+1) + "-" +
@@ -47,7 +52,7 @@ function toXSDate(d) {
 }
 
 
-/** Compose default program name for display **/
+/** Compose default program name for display */
 function programName(p) {
 	if(typeof p === 'string' || p instanceof String) { // it's a string
 		if (p == "Manual" || p == "Run-once" || p == "Node-red") {
@@ -63,9 +68,7 @@ function programName(p) {
 }
 
 
-/**
- From seconds to clock string (HH:MM:SS)
- **/
+/**  From seconds to clock string (HH:MM:SS) */
 function toClockHMS(totalSeconds, dropLeadingZeroHours = false) {
     const hours = Math.floor(totalSeconds / 3600);
     const minutes = Math.floor((totalSeconds % 3600) / 60);
@@ -84,7 +87,7 @@ function toClockHMS(totalSeconds, dropLeadingZeroHours = false) {
 }
 
 
-/** Return Epoch UTC seconds from date string in ISO format (YYYY-MM-DD)**/
+/** Return Epoch UTC seconds from date string in ISO format (YYYY-MM-DD) */
 function dateToEpochMidnightUTC(dateString) {
     const [year, month, day] = dateString.split("-");
 
@@ -99,8 +102,18 @@ function dateToEpochMidnightUTC(dateString) {
 }
 
 
-/** Show timeline on home page **/
-function displaySchedule(schedule) {
+ /** Schedule data cache used between display now marker refresh */
+var scheduleData = [];
+
+
+function displayScheduleTimer() {
+	displaySchedule();
+}
+
+
+/** Show timeline on home page */
+function displaySchedule() {
+	const schedule = scheduleData;
 	var now = new Date(Date.now() + tzDiff);
 	var nowMark = now.getHours()*60 + now.getMinutes();
 	var isToday = toXSDate(displayScheduleDate) == toXSDate(now);
@@ -146,6 +159,8 @@ function displaySchedule(schedule) {
 	}
 	
 	jQuery("#displayScheduleDate").text(dateString(displayScheduleDate) + (displayScheduleDate.getFullYear() == now.getFullYear() ? "" : ", " + displayScheduleDate.getFullYear()));
+
+	setTimeout(displayScheduleTimer,DISPLAY_SCHEDULE_UPDATE_INTERVAL);	// Redraw to keep the vertical time marker in sync
 }
 
 
@@ -235,7 +250,8 @@ function updateSchedule() {
 				label : label // additional info as string
 			});
 		}
-		displaySchedule(schedule);
+		scheduleData = schedule;
+		displaySchedule();
 	})
 }
 

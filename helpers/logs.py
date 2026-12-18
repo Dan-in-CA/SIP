@@ -16,7 +16,7 @@ from blinker import signal
 # local submodule imports
 from .signals import report_station_completed
 from .time import get_duration
-from .utils import prog_name, timestr
+from .utils import prog_name, seconds_to_time_str
 
 ##############################
 # Public Functions
@@ -58,6 +58,7 @@ def log_run():
 def read_log():
     """
     Read data from irrigation log file.
+    Note: Logs are stored and read in reverse chronological order (LIFO)
     """
     result = []
     try:
@@ -148,7 +149,7 @@ def run_schedule_logger(
         log_line["program"] = prog_name(pid + 1)
         log_line["adjustment"] = str(duration_adj) if duration_adj else "---"
         log_line["station"] = sid
-        log_line["duration"] = timestr(duration)
+        log_line["duration"] = seconds_to_time_str(duration)
         log_line["start"] = (
             f"{start_time.tm_hour:02d}:{start_time.tm_min:02d}:{start_time.tm_sec:02d}"
         )
@@ -223,6 +224,7 @@ def log_writer(
             finally:
                 for _ in log_messages:
                     msg_queue.task_done()
+                gv.station_log_update = gv.now
                 station_log_signal.send()
 
         if msg is None:

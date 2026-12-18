@@ -28,9 +28,14 @@ def mkdir_p(path):
             raise
 
 
-def prog_name(pnum: int) -> str:
+def prog_name(pnum: int, default_to_num: bool = True) -> str:
     """
     Return the program name
+
+    Args:
+        pnum: program number
+        default: when True, return pnum as string if no program name is set, else returns ""
+            (default: True)
     """
     if pnum == 98:
         return _("Run-once")
@@ -42,17 +47,19 @@ def prog_name(pnum: int) -> str:
         return "Node-red"
 
     elif 0 < pnum <= len(gv.pd):
-        pid = pnum - 1
-        if gv.pd[pid]["name"] != "":
-            return str(gv.pd[pid]["name"])
-        else:
-            return "" + str(pnum)
-    else:
-        return "" + str(pnum)
+        name = gv.pd[pnum - 1]["name"].strip()
+        if name:
+            return name
+
+    if default_to_num:
+        return str(pnum)
+
+    return ""
 
 
 def timestr(t):
     """
+    DEPRECATED: replaced by seconds_to_time_str()
     Convert duration in seconds to string in the form h:mm:ss.
     """
     m, s = divmod(t, 60)
@@ -61,6 +68,39 @@ def timestr(t):
         return f"{h:d}:{m:02d}:{s:02d}"
     else:
         return f"{m:02d}:{s:02d}"
+
+
+def seconds_to_time_str(seconds: int) -> str:
+    """
+    Convert duration in seconds to string in the form h:mm:ss or mm:ss.
+    """
+    if seconds < 3600:
+        m, s = divmod(seconds, 60)
+        return f"{m:02d}:{s:02d}"
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}"
+
+
+def time_str_to_seconds(time_str: str) -> int:
+    """
+    Convert clock time string as HH:MM:SS, MM:SS or SS to total seconds
+    """
+    try:
+        parts = time_str.split(":")
+        if len(parts) > 3:
+            raise ValueError(f"Invalid time format: {time_str}")
+        duration = 0
+        for i in range(0, len(parts), 1):
+            k = int(parts[i])
+            if 0 <= k <= 59:
+                duration = duration * 60 + k
+            else:
+                raise ValueError(f"Invalid time format: {time_str}")
+        return duration
+    except (ValueError, TypeError, AttributeError):
+        # Gracefully handle non-strings, None values, or non-numeric text
+        return 0
 
 
 def plugin_adjustment():

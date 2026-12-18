@@ -160,7 +160,8 @@ pin_map = []
 platform = ""
 pon_dict = {}
 restarted = 1
-schedule_last_update_s = 0
+schedule_update = 0
+station_log_update = 0
 
 options = [
     [

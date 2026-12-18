@@ -102,6 +102,8 @@ gv.plugin_data          dictionary (index by plugin root web prefix) to hold plu
 gv.plugin_menu   [M]    list to hold a 2 element list for each plugin to be added to menu on home page (['menu text', 'url'])
 gv.plugin_scripts       list of strings representing the script file names (e.g. 'myPlugInScript.js') to be injected into base.html
 gv.pon_dict             list of currently running program(s)
+gv.schedule_update      epoch second of the last update to the schedule report cache
+gv.station_log_update   epoch second of the last update to the station logs
 # gv.ver_str            software rev number (string)
 gv.ver_date             date of release (string)
 

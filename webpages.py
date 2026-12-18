@@ -160,6 +160,7 @@ class change_values(ProtectedPage):
             and qdict["mm"] == "0"
             and gv.sd["mm"]): # Exiting manual mode
             stations_stop()
+            time.sleep(1) # Wait for the timing loop to settle before going back to auto
 
         if "rd" in qdict:        
             if qdict["rd"]:
@@ -195,6 +196,7 @@ class change_values(ProtectedPage):
         jsave(gv.sd, "sd")
         if len(values):
             report_value_change(values)
+        time.sleep(1) # Wait for system states to settle before UI refresh
         raise web.seeother("/")  # Send browser back to home page
 
 
@@ -690,7 +692,7 @@ class api_status(ProtectedPage):
             "rainDelay": gv.sd["rd"],
             "mode": gv.sd["mm"],
             "tzOffset": gv.tz_offset,
-            "scheduleLastUpdate" : datetime.fromtimestamp(gv.schedule_last_update_s, tz=gv.tz_info).isoformat()
+            "scheduleLastUpdate" : datetime.fromtimestamp(gv.schedule_update, tz=gv.tz_info).isoformat()
         }
         statusList.append(status)
         for bid in range(gv.sd["nbrd"]):

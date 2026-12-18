@@ -109,19 +109,19 @@ $code:
                     		display = $:{json.dumps(_('On'), ensure_ascii=False)};
                     	}
                     	else {
-                        display = minutes+":"+seconds;
+                            display = minutes+":"+seconds;
 	                        if (typeof pluginStn !== 'undefined' && pluginStn.length) {
-	                      	pluginStn.forEach(
-	                      	function(item, idx) {
-	                      		if (pluginVals) {
-		                      		display = display + ", " +  item[0] + ": " + pluginVals.sdata[idx];
-	                      		}
-	                      		else {
-	                      			display = display + ", " +  item[0] + ": " + item[1];
-	                      		}
-	                      	});
+                                pluginStn.forEach(
+                                    function(item, idx) {
+                                        if (pluginVals) {
+                                            display = display + ", " +  item[0] + ": " + pluginVals.sdata[idx];
+                                        }
+                                        else {
+                                            display = display + ", " +  item[0] + ": " + item[1];
+                                        }
+                                    });
 	                        }
-	                        }                        
+	                    }                        
                         
                     } else {
                         display = "(" + minutes+":"+seconds + ")";
@@ -157,11 +157,14 @@ $code:
             updateInterval = 30000;
         }
         setTimeout(statusTimer,updateInterval);
+
+        // Display schedule update
         if ( updatedScheduleLastUpdate != scheduleLastUpdate) {
             scheduleLastUpdate = updatedScheduleLastUpdate
             updateSchedule();
         }
     }
+
     function statusTimer() {
         jQuery.getJSON("/api/status", updateStatus);
     }

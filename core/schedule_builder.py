@@ -759,8 +759,6 @@ def _prog_sched_to_station_sched(p_sched: list, from_s: int) -> list:
             # running condition exclusion
             if start >= p_stop:
                 continue  # will start after program period cycle stop time
-            if gv.rs[sid][1] >= stop:
-                continue  # Existing station schedule ending later
 
             # Adjust to fit into program cycle stop time (before isd_adj)
             stop = min(stop, p_stop)
@@ -1005,12 +1003,10 @@ def prog_station_sched_date(date_d: date) -> list:
     into the specified date, and the unterminated programs with the end time in the next day.
     """
 
-    if not system_enabled_in_auto_mode():
-        return []  # System is not enabled in auto mode, no upcoming station schedule
+    # if not system_enabled_in_auto_mode():
+    #     return []  # System is not enabled in auto mode, no upcoming station schedule
 
-    start_s = int(
-        datetime.combine(date_d, datetime.min.time(), tzinfo=gv.tz_info).timestamp()
-    )
+    start_s = int(datetime.combine(date_d, d_time.min, tzinfo=gv.tz_info).timestamp())
 
     # Get all program schedules for the specified date
     prog_sched = _prog_data_to_prog_sched_all(start_s)
@@ -1020,10 +1016,26 @@ def prog_station_sched_date(date_d: date) -> list:
     for p_sched in prog_sched:
         station_sched.extend(_prog_sched_to_station_sched(p_sched, start_s))
 
-    # add master schedule
-    station_sched = _add_master_to_station_sched(station_sched)
+    # Sort all schedules by start, stop, sid, pnum
+    station_sched.sort(key=itemgetter(0, 1, 2, 3))
 
-    # sort all schedules by start, stop, pnum
+    # Merge overlapping schedules - mirrors just-in-time execution of _station_sched_to_running_sched()
+    virtual_rs = [[0, 0, 0, 0] for __ in gv.rs]
+    m_sched = []
+    for s in station_sched:
+        start_s, stop_s, sid, pnum, cycle = s
+        if virtual_rs[sid][1] >= stop_s:  # Existing station schedule ending later
+            continue  # Skip, don't schedule
+        start_s = max(
+            start_s, virtual_rs[sid][0]
+        )  # Adjust start for an overlapping schedule
+        virtual_rs[sid] = [start_s, stop_s, 0, pnum]  # update station schedule
+        m_sched.append([start_s, stop_s, sid, pnum, cycle])
+
+    # Add master schedule
+    station_sched = _add_master_to_station_sched(m_sched)
+
+    # Sort all schedules by start, stop, sid, pnum
     station_sched.sort(key=itemgetter(0, 1, 2, 3))
 
     return station_sched
