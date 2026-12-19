@@ -177,9 +177,8 @@ class _schedule_cache:
                 del self._cache[key]
                 self._log(f"CLEAR TODAY {key}")
 
-        if len(keys_to_remove):
-            gv.schedule_update = gv.now
-            self.schedule_updated.send()
+        gv.schedule_update = gv.now
+        self.schedule_updated.send()
 
     def _clear_today_onwards(self, name):
         """
@@ -196,9 +195,8 @@ class _schedule_cache:
                 del self._cache[key]
                 self._log(f"CLEAR TODAY ONWARDS {key}")
 
-        if len(keys_to_remove):
-            gv.schedule_update = gv.now
-            self.schedule_updated.send()
+        gv.schedule_update = gv.now
+        self.schedule_updated.send()
 
     def get(self, cache_key: str) -> str | None:
         """
@@ -235,9 +233,11 @@ class _schedule_cache:
         """
         self._cache_collector()
 
-        if ( gv.sd["en"] == 0
-            and datetime.strptime(cache_key.split("_")[0], "%Y-%m-%d").date() == date.today()
-        ): # Don't cache data if system is disabled
+        if (
+            gv.sd["en"] == 0
+            and datetime.strptime(cache_key.split("_")[0], "%Y-%m-%d").date()
+            == date.today()
+        ):  # Don't cache data if system is disabled
             self._log(f"SET - NOT CACHED {cache_key}")
             return
 
@@ -554,18 +554,24 @@ def schedule_report(options: dict) -> str:
     ]:
         planned_sched = prog_station_sched_date(date_d)
         now_s = gv.now
+        system_enabled = bool(gv.sd["en"])
+        masid = gv.sd["mas"] - 1 if gv.sd["mas"] else None
+        masid_is_on = gv.srvals[masid] if masid is not None else 0
         for s in planned_sched:
             start_s, stop_s, sid, pnum, cycle = s
             # Exclude schedule that started in the past, unless asked for it
-            if scope != "planned": 
+            if scope != "planned":
                 if stop_s <= now_s:
                     continue
-                if date_d == today and not gv.sd["en"]: 
+                if system_enabled:
                     # keep schedules that would start immediately by adjusting the start time
-                    start_s = max(start_s, now_s)                    
-                else:
-                    if start_s < now_s:
-                        continue
+                    start_s = max(start_s, now_s)
+                elif sid == masid and masid_is_on and start_s < now_s:
+                    # Master: Adjust start since it is dynamically scheduled
+                    # by stations_start() via timing_loop()
+                    start_s = now_s
+                elif start_s < now_s:
+                    continue
             if pNames:
                 prog_name_uid = prog_uname_list.add(prog_name(pnum))
             else:
