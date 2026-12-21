@@ -152,6 +152,7 @@ class change_values(ProtectedPage):
             and qdict["rsn"] == "1"
             ):       
             stations_stop()
+            time.sleep(1) # Wait for system states to settle before UI refresh
             raise web.seeother("/")
         elif "en" in qdict and qdict["en"] == "0":
             stations_stop()
@@ -160,7 +161,7 @@ class change_values(ProtectedPage):
             and qdict["mm"] == "0"
             and gv.sd["mm"]): # Exiting manual mode
             stations_stop()
-            time.sleep(1) # Wait for the timing loop to settle before going back to auto
+            time.sleep(1) # Wait for system states to settle before UI refresh
 
         if "rd" in qdict:        
             if qdict["rd"]:
@@ -510,12 +511,11 @@ class get_set_station(ProtectedPage):
                 else: # continuous
                     stop_s = float("inf")  
                 station_schedule_set(sid, start_s, stop_s, 99)
-                time.sleep(1)
             else:  # If station is turning off
                 station_schedule_end_time(sid, gv.now + 1)
                 if gv.sd["mas"]:
                     station_schedule_end_time(gv.sd["mas"] - 1, gv.now + 1)
-                time.sleep(1)
+            time.sleep(1)
             raise web.seeother("/")
         else:
             return _("Manual mode not active.")
@@ -622,7 +622,7 @@ class delete_program(ProtectedPage):
             del gv.pd[:]
             del gv.pnames[:]
         else:  # single program deleted
-            stations_stop_pid(pid)
+            stations_stop() # multiple program pid could have changed - forced to stop all stations
             report_program_deleted(pid)
             del gv.pd[pid]
             del gv.pnames[pid]
@@ -666,6 +666,7 @@ class run_now(ProtectedPage):
     def GET(self):
         qdict = web.input()
         run_program(int(qdict["pid"]))
+        time.sleep(1)
         raise web.seeother("/")
 
 

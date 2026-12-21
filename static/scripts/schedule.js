@@ -36,9 +36,22 @@ const dstTransitionField = Object.freeze({
 	END_UTC_OFFSET: 2
 });
 
+/** Display schedule time marker update interval */
+const DISPLAY_SCHEDULE_TIME_UPDATE_INTERVAL = 60000;
 
-/** Display Schedule Marker update */
-const DISPLAY_SCHEDULE_UPDATE_INTERVAL = 60000;
+/** Periodic refresh interval for schedule data  */
+const UPDATE_SCHEDULE_PERIODIC_INTERVAL = 120000;
+
+
+// Local variables
+
+var previousSystemStatus = null;
+var previousScheduleLastUpdate = null;
+var scheduleTimerId = null;
+
+/** Schedule data cache used between display now marker refresh */
+var scheduleData = [];
+
 
 // Helper functions
 
@@ -101,9 +114,49 @@ function dateToEpochMidnightUTC(dateString) {
     return Math.floor(milliseconds / 1000);
 }
 
+// Schedule functions
 
- /** Schedule data cache used between display now marker refresh */
-var scheduleData = [];
+/** Update sequencer of UI schedule graph  - To be called from updateStatus */
+function updateScheduleSequencer() {
+	if ( systemStatus == 0 ){ // System off - periodic interval data update
+		if (previousSystemStatus != systemStatus ) {
+				startScheduleTimer();
+				updateSchedule();
+		}
+	} else { // System on - event based data update
+		if (previousSystemStatus != systemStatus ) {
+				stopScheduleTimer();
+		}
+		if ( previousScheduleLastUpdate != scheduleLastUpdate) {
+			previousScheduleLastUpdate = scheduleLastUpdate;
+			updateSchedule();
+		}
+	}
+	previousSystemStatus = systemStatus;
+}
+
+
+/** Start periodic update of display schedule */
+function startScheduleTimer(intervalMs = UPDATE_SCHEDULE_PERIODIC_INTERVAL) {
+	if (systemStatus == 1 || scheduleTimerId !== null) {
+		return;
+	}
+	scheduleTimerId = setInterval(() => {
+		if (systemStatus == 1 ) {
+			stopScheduleTimer();
+			return;
+		}
+		updateSchedule();
+	}, intervalMs);
+}
+
+/** Stop periodic update of display schedule */
+function stopScheduleTimer() {
+	if (scheduleTimerId !== null) {
+		clearInterval(scheduleTimerId);
+		scheduleTimerId = null;
+	}
+}
 
 
 function displayScheduleTimer() {
@@ -160,7 +213,7 @@ function displaySchedule() {
 	
 	jQuery("#displayScheduleDate").text(dateString(displayScheduleDate) + (displayScheduleDate.getFullYear() == now.getFullYear() ? "" : ", " + displayScheduleDate.getFullYear()));
 
-	setTimeout(displayScheduleTimer,DISPLAY_SCHEDULE_UPDATE_INTERVAL);	// Redraw to keep the vertical time marker in sync
+	setTimeout(displayScheduleTimer,DISPLAY_SCHEDULE_TIME_UPDATE_INTERVAL);	// Redraw to keep the vertical time marker in sync
 }
 
 

@@ -48,8 +48,9 @@ $code:
     let progNames = Array.from($:{gv.pnames});
     let h = 0;
     let w = 100;
-    var scheduleLastUpdate = ""
-    var statusHoldOverCount = 0 // keep faster status update waiting incoming schedule refresh
+    let systemStatus = ${gv.sd["en"]};
+    let scheduleLastUpdate = "";
+    let statusHoldOverCount = 0; // keep faster status update waiting incoming schedule refresh
     
     function formatLogline(log) {
         let lrsid = lrun[0], lrpid = lrun[1], lrdur = lrun[2], lret = lrun[3];
@@ -71,9 +72,10 @@ $code:
 
     function updateStatus(status) {
         let display, updateInterval;
-        let updatedScheduleLastUpdate = status[0]["scheduleLastUpdate"]
-        let updatedDevTzOffset = status[0]["tzOffset"] * 1000
+        let updatedDevTzOffset = status[0]["tzOffset"] * 1000;
         let updatedCliTzOffset = new Date().getTimezoneOffset() * 60 * 1000;
+        systemStatus = status[0]["systemStatus"];
+        scheduleLastUpdate = status[0]["scheduleLastUpdate"];
         if (updatedDevTzOffset != devTzOffset || updatedCliTzOffset != cliTzOffset){
             devTzOffset = updatedDevTzOffset;
             cliTzOffset = updatedCliTzOffset;
@@ -158,11 +160,7 @@ $code:
         }
         setTimeout(statusTimer,updateInterval);
 
-        // Display schedule update
-        if ( updatedScheduleLastUpdate != scheduleLastUpdate) {
-            scheduleLastUpdate = updatedScheduleLastUpdate
-            updateSchedule();
-        }
+        updateScheduleSequencer()
     }
 
     function statusTimer() {
