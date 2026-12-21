@@ -1,9 +1,9 @@
 # !/usr/bin/env python
-# -*- coding: utf-8 -*-
 
-#### urls is used by web.py. When a GET request is received, the corresponding class is executed.
+# urls is used by web.py. When a GET request is received, the corresponding class is executed.
+
+# fmt: off
 urls = [
-    # fmt: off
     "/",   "webpages.home",
     "/cv", "webpages.change_values",
     "/vo", "webpages.view_options",
@@ -26,10 +26,11 @@ urls = [
     "/api/status", "webpages.api_status",
     "/api/log", "webpages.api_log",
     "/api/plugins", "webpages.plugin_data",
+    "/api/schedule", "webpages.schedule_api",
     "/login",  "webpages.login",
     "/logout", "webpages.logout",
     "/restart", "webpages.sw_restart",
     "/rss", "webpages.rain_sensor_state",
     "/refresh", "webpages.page_refresh"
-    # fmt: on
 ]
+# fmt: on
