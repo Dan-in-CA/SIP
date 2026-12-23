@@ -1,18 +1,16 @@
-from __future__ import print_function
 
-# !/usr/bin/env python
-
-#  This plugin includes example functions that are triggered by events in sip.py
-
-from blinker import signal
 import gv
 
-### Alarm Signal (Example of sending and recieving a blinker signal) ###
+# !/usr/bin/env python
+#  This plugin includes example functions that are triggered by events in sip.py
+from blinker import signal
 
-# Function to be run when sigal is recieved.
+### Alarm Signal (Example of sending and receiving a blinker signal) ###
+
+# Function to be run when signal is received.
 def notify_alarm_toggled(name, **kw):
     ### uncomment the following line to print message to standard out on SIP startup ###
-    # print("Messge from {}!: {}".format(name, kw["txt"]))
+    # print("Message from {}!: {}".format(name, kw["txt"]))
     pass
 
 # instance of named signal
@@ -133,14 +131,14 @@ station_names.connect(notify_station_names)
 #       - A program is run (Scheduled or "run now")
 #       - Stations are manually started with RunOnce
 def report_station_scheduled(station, **kw):
-    print("A station has been scheduled: {}".format(str(station)))
+    print(f"A station has been scheduled: {station!s}")
     
-program_started = signal("station_scheduled")
-program_started.connect(report_station_scheduled)
+station_started = signal("station_scheduled")
+station_started.connect(report_station_scheduled)
 
 ### Station Completed ###
 def notify_station_completed(station, **kw):
-    print("Station {} run completed".format(station))
+    print(f"Station {station} run completed")
 
 
 complete = signal("station_completed")
@@ -165,10 +163,9 @@ def notify_zone_change(name, **kw):
 zones = signal("zone_change")
 zones.connect(notify_zone_change)
 
-def report_running_program_change(name, **kw):
-    print("running program changed")
-    # print(gv.srvals)  #  This shows the state of the zones.
+def report_program_completed(name, pnum=None, **kw):
+    print(f"program completed: {pnum}")
 
 
-program = signal("running_program_change")
-zones.connect(report_running_program_change)
+program = signal("program_completed")
+zones.connect(report_program_completed)
