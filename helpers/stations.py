@@ -90,7 +90,7 @@ def schedule_stations(stations) -> None:
                         report_station_scheduled(sid + 1)  # station number
                         gv.sd["bsy"] = 1
                 else:  # if rain and station does not ignore, clear station  # TODO verify if appropriate
-                    gv.sbits[b] &= ~1 << s  # turn off station sbit
+                    gv.sbits[b] &= ~(1 << s)  # turn off station sbit
                     gv.rs[sid] = [0, 0, 0, 0]
                 # update gv.ps for display
                 gv.ps[sid] = [gv.rs[sid][3], gv.rs[sid][2]]
@@ -121,7 +121,7 @@ def schedule_stations(stations) -> None:
                     report_station_scheduled(sid + 1)
                     gv.sd["bsy"] = 1
                 else:  # if rain and station does not ignore, clear station  # TODO verify if appropriate
-                    gv.sbits[b] &= ~1 << s  # turn off station sbit
+                    gv.sbits[b] &= ~(1 << s)  # turn off station sbit
                     gv.rs[sid] = [0, 0, 0, 0]
                 # update gv.ps for display
                 gv.ps[sid] = [gv.rs[sid][3], gv.rs[sid][2]]
