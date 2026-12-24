@@ -734,7 +734,7 @@ def _prog_sched_to_station_sched(p_sched: list, from_s: int) -> list:
                 continue  # this is master station
 
             # station not scheduled in this program
-            if not (p["station_mask"][b] & 1 << s):
+            if not (p["station_mask"][b] & (1 << s)):
                 continue  # station not scheduled in this program
 
             if station_stop_on_rain(b, s):
@@ -746,7 +746,7 @@ def _prog_sched_to_station_sched(p_sched: list, from_s: int) -> list:
                 duration = int(p["duration_sec"][0])
 
             # station duration is adjusted for water level.
-            if not (gv.sd["iw"][b] & 1 << s):
+            if not (gv.sd["iw"][b] & (1 << s)):
                 duration = int(duration * duration_adj)
 
             if not duration:

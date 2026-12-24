@@ -51,7 +51,7 @@ def run_program(pid):
             if sid == masid:
                 continue  # skip, this is master station
             # station duration conditionally scaled by "water level"
-            if gv.sd["iw"][b] & 1 << s:  # If ignore water level.
+            if gv.sd["iw"][b] & (1 << s):  # If ignore water level.
                 duration_adj = 1.0
                 if gv.sd["idd"]:  # If individual duration per station.
                     duration = p["duration_sec"][sid]
@@ -66,7 +66,7 @@ def run_program(pid):
             duration = round(duration)  # convert to int
             if (
                 p["station_mask"][b]
-                & 1 << s  # if this station is scheduled in this program
+                & (1 << s)  # if this station is scheduled in this program
                 and duration  # station has a duration
             ):
                 next_stop = next_start + duration

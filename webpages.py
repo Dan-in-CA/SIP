@@ -457,7 +457,7 @@ class change_options(ProtectedPage):
                                 len(p["station_mask"])
                             ):  # set duration to old_dur for each active station.
                                 for s in range(8):
-                                    if p["station_mask"][b] & 1 << s:
+                                    if p["station_mask"][b] & (1 << s):
                                         p["duration_sec"][b * 8 + s] = old_dur
                     elif gv.sd["nst"] < len(p["duration_sec"]):
                         p["duration_sec"] = p["duration_sec"][: gv.sd["nst"]]
