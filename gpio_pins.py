@@ -1,41 +1,86 @@
-# -*- coding: utf-8 -*-
+# Platform detection, GPIO pins setup and I/O functions 
+
+# standard library imports
+import uuid
 
 # local module imports
-from blinker import signal
 import gv
-import uuid
+from blinker import signal
+
+######
+# Module variables
+#
+
+pin_rain_sense = None
+pin_relay = None
+
+_platform = "unknown"
+_zone_change = signal("zone_change")
+
+############
+# Module load init
+#
+try:
+    if gv.use_pigpio:
+        import pigpio
+        pi = pigpio.pi()
+    else:
+        import RPi.GPIO as GPIO
+    _platform = "pi"
+except ImportError:
+    try:
+        import Adafruit_BBIO.GPIO as GPIO  # Required for accessing GPIO pins on Beagle Bone Black
+        _platform = "bo"
+    except ImportError:
+        _platform = "unknown"  # if no platform, allows program to still run.
+
+
+########
+# Functions
+#
+
+
+def platform_init() -> None: 
+    """
+    Detect platform, and initialize pin map and GPIO
+    """
+    global pi
+
+    if verify_pi():
+        gv.platform = "pi"
+        # print("Pi verified")  # - test
+
+    gv.platform = _platform # Detected platform on module imports
+
+    if gv.platform == "pi":
+        _platform_raspberry_pi_init()
+    elif gv.platform == "bo":
+        _platform_beagle_bone_black_init()
+    else:
+        _platform_unknown_init()
+        print("\33[31mWARNING: No GPIO library was loaded,\nSIP will run but stations will NOT be activated.")
+        print("Please be sure either RPI.GPIO or pigpio for Python (or both) is installed.\33[0m") 
+
+    pin_rain_init()
+
 
 def verify_pi():
     """
     Verify that we are running on a Raspberry Pi.
     """
     rpi_MAC = ["28CDC1", "B827EB", "D83ADD", "DCA632", "E45F01"]
-    vendor = str((hex(uuid.getnode())))[2:8].upper()
+    vendor = str(hex(uuid.getnode()))[2:8].upper()
     return vendor in rpi_MAC
 
-if verify_pi():
-    gv.platform = "pi"
-    # print("Pi verified")  # - test
-    
-try:
-    import RPi.GPIO as GPIO
-    gv.platform = "pi"
-except ImportError:
-    try:
-        import Adafruit_BBIO.GPIO as GPIO  # Required for accessing GPIO pins on Beagle Bone Black
-        gv.pin_map = [None] * 11  # map only the pins we are using
-        gv.pin_map.extend(["P9_" + str(i) for i in range(11, 17)])
-        gv.platform = "bo"
-    except ImportError:
-        gv.pin_map = [
-            i for i in range(27)
-        ]  # assume 26 pins all mapped.  Maybe we should not assume anything, but...
-        gv.platform = ""  # if no platform, allows program to still run.
-        print("\33[31mWARNING: No GPIO library was loaded,\nSIP will run but stations will NOT be activated.")
-        print("Please be sure either RPI.GPIO or pigpio for Python (or both) is installed.\33[0m") 
-           
-# fmt: off
-if gv.platform == "pi":
+
+def _platform_raspberry_pi_init():
+    """Raspberry Pi pin map init"""
+
+    global pi
+    global pin_rain_sense
+    global pin_relay
+
+    # fmt: off
     rev = GPIO.RPI_INFO['P1_REVISION']
     if rev == 1:
         # map 26 physical pins (1 based) with 0 for pins that do not have a gpio number
@@ -161,55 +206,94 @@ if gv.platform == "pi":
             ]
     else:
         print("Unknown pi pin revision.  Using pin mapping for rev 3")
-# fmt: on
+    # fmt: on
 
-zone_change = signal("zone_change")
+    try:
+        if gv.use_pigpio:
+            import pigpio
+            pi = pigpio.pi()
+        else:
+            GPIO.setwarnings(False)
+            # IO channels are referenced by header connector pin numbers.
+            GPIO.setmode(GPIO.BOARD)
+    except Exception:
+        pass
 
-try:
-    if gv.use_pigpio:
-        import pigpio
+    pin_rain_sense = gv.pin_map[8]
+    pin_relay = gv.pin_map[10]
 
-        pi = pigpio.pi()
-    else:
+
+def _platform_beagle_bone_black_init() -> None:
+    """ Beagle Bone Black pin map init"""
+
+    global pin_rain_sense
+    global pin_relay
+
+    gv.pin_map = [None] * 11  # map only the pins we are using
+    gv.pin_map.extend(["P9_" + str(i) for i in range(11, 17)])
+
+    try:
         GPIO.setwarnings(False)
-        GPIO.setmode(
-            GPIO.BOARD
-        )  # IO channels are referenced by header connector pin numbers.
-except Exception:
-    pass
+        # IO channels are referenced by header connector pin numbers.
+        GPIO.setmode( GPIO.BOARD)
+    except Exception:
+        pass   
+
+    pin_rain_sense = gv.pin_map[15]
+    pin_relay = gv.pin_map[16]
 
 
-global pin_rain_sense
-global pin_relay
+def _platform_unknown_init() -> None:
+    """ Unknown platform default init"""
 
-try:
-    if gv.platform == "pi":  # If this will run on Raspberry Pi:
-        GPIO.setmode(GPIO.BOARD)
-        pin_rain_sense = gv.pin_map[8]
-        pin_relay = gv.pin_map[10]
-    elif gv.platform == "bo":  # If this will run on Beagle Bone Black:
-        pin_rain_sense = gv.pin_map[15]
-        pin_relay = gv.pin_map[16]
-except AttributeError:
-    pass
+    global pin_rain_sense
+    global pin_relay
 
-try:
+    # assume 26 pins all mapped.  Maybe we should not assume anything, but...
+    gv.pin_map = [ i for i in range(27)]
+
+    pin_rain_sense = None
+    pin_relay = None
+
+
+def pin_rain_init() -> None:
+    if pin_rain_sense is None or pin_relay is None: 
+        return
+    
+    try:
+        if gv.use_pigpio :
+            pi.set_mode(pin_rain_sense, pigpio.INPUT)
+            pi.set_pull_up_down(pin_rain_sense, pigpio.PUD_UP)
+            pi.set_mode(pin_relay, pigpio.OUTPUT)
+        else:
+            GPIO.setup(pin_rain_sense, GPIO.IN, pull_up_down=GPIO.PUD_UP)
+            GPIO.setup(pin_relay, GPIO.OUT)
+    except NameError:
+        pass
+
+
+def get_pin_rain_sense() -> int:
+    if pin_rain_sense is None:
+        return 0
     if gv.use_pigpio:
-        pi.set_mode(pin_rain_sense, pigpio.INPUT)
-        pi.set_pull_up_down(pin_rain_sense, pigpio.PUD_UP)
-        pi.set_mode(pin_relay, pigpio.OUTPUT)
+        return pi.read(pin_rain_sense)
     else:
-        GPIO.setup(pin_rain_sense, GPIO.IN, pull_up_down=GPIO.PUD_UP)
-        GPIO.setup(pin_relay, GPIO.OUT)
-except NameError:
-    pass
+        return GPIO.input(pin_rain_sense)
+
+
+def gpio_cleanup() -> None:
+    if gv.use_pigpio:
+        return
+    try:
+        GPIO.cleanup()
+    except NameError:
+        pass
 
 
 def setup_pins():
     """
     Define and setup GPIO pins for shift register operation
     """
-
     global pin_sr_dat
     global pin_sr_clk
     global pin_sr_noe
@@ -325,8 +409,6 @@ def set_output():
     """
     Activate pins according to gv.srvals.
     """
-    
-
     with gv.output_srvals_lock:
         gv.output_srvals = gv.srvals
         if gv.sd["alr"]:
@@ -336,4 +418,4 @@ def set_output():
         disableShiftRegisterOutput()
         setShiftRegister(gv.output_srvals)  # gv.srvals stores shift register state
         enableShiftRegisterOutput()
-        zone_change.send()
+        _zone_change.send()

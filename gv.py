@@ -1,6 +1,8 @@
 #!/usr/bin/python
 
 # standard library imports
+from __future__ import annotations
+
 import json
 import os
 import subprocess
@@ -156,8 +158,8 @@ scount = (
 use_gpio_pins = True
 
 cputemp = ""
-pin_map = []
-platform = ""
+pin_map: list[int | str | None] = []
+platform = "undefined"
 pon_dict = {}
 restarted = 1
 schedule_update = 0

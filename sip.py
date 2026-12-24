@@ -23,7 +23,7 @@ from core import (
     prog_station_sched_run,
     programs_running,
 )
-from gpio_pins import set_output
+from gpio_pins import platform_init, set_output
 from helpers import (
     check_rain,
     convert_temp,
@@ -162,6 +162,10 @@ template_render = web.template.render(
 )
 
 if __name__ == "__main__":
+
+    #########################################################
+    #### Detect and initialize platform                  ####
+    platform_init()
 
     #########################################################
     #### Code to import all webpages and plugin webpages ####

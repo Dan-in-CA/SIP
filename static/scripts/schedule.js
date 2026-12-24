@@ -23,6 +23,15 @@ const scheduleEpochField = Object.freeze({
     UTC_OFFSET: 1
 });
 
+/** Web schedule API scope definition */
+const scheduleScopeField = Object.freeze({
+    "E": "past",
+    "A": "active",
+	"S": "scheduled",
+	"P": "planned"
+});
+
+
 /** Web schedule API progNamesUID field index definition */
 const progNamesUIDField = Object.freeze({
     UID: 0,
@@ -193,7 +202,7 @@ function displaySchedule() {
 						programClass = "program" + (parseInt(schedule[s].program_number))%10;
 					}
 					programsUsed[schedule[s].program] = programClass;
-					var markerClass = (schedule[s].date == undefined ? "schedule" : "history");
+					var markerClass = (schedule[s].state == "past" ? "history": "schedule");
 					boxes.append("<div class='scheduleMarker " + programClass + " " + markerClass + "' style='left:" + barStart*100 + "%;width:" + barWidth*100 + "%' title='" + programName(schedule[s].program) + " | " + schedule[s].label + "'></div>");
 				}
 			}
@@ -294,7 +303,12 @@ function updateSchedule() {
 				pName = progNamesUIDList ? progNamesUIDList[pUID][progNamesUIDField.PNAME] : null;
 			}
 
+			// Station schedule state
+			const scope = s[scheduleField.SCOPE];
+			const state = scheduleScopeField[scope];
+
 			schedule.push({ // data for creating home page program display
+				state: state,
 				program : pName, // program name
 				program_number : s[scheduleField.PNUM], //program number
 				station : s[scheduleField.SID], // station index

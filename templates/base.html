@@ -103,16 +103,12 @@ $code:
     
     <script>
         // Variables set server-side
-        let devt = ${gv.now};
         var devTzOffset = ${deviceOffset} * 1000;
         var cliTzOffset = new Date().getTimezoneOffset() * 60 * 1000;
         var tzDiff = cliTzOffset - devTzOffset;
         let timeFormat = ${gv.sd["tf"]};
         let dayList = $:{days};
         let monthList = $:{months};
-
-        let cputemp = "${gv.cputemp}";
-        let tempunit = "${gv.sd['tu']}";
 
         $if content.page != 'login':
             let snames = $:{json.dumps(gv.snames, ensure_ascii=False)};
