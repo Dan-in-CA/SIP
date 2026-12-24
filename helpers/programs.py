@@ -41,14 +41,17 @@ def run_program(pid):
     p = gv.pd[pid]  # program data
     next_start = gv.now
 
+    return #TODO Broken - use new schedule builder function and bypass schedule_station
+
+    masid = gv.sd["mas"] - 1 if gv.sd["mas"] else None
     # check each station per boards listed in program up to number of boards in Options
     for b in range(len(p["station_mask"])):  # len == number of bytes
         for s in range(8):
             sid = b * 8 + s  # station index
-            if sid == gv.sd["mas"] - 1:
+            if sid == masid:
                 continue  # skip, this is master station
             # station duration conditionally scaled by "water level"
-            if gv.sd["iw"][b] & 1 << s:  # If ignore water level.
+            if gv.sd["iw"][b] & (1 << s):  # If ignore water level.
                 duration_adj = 1.0
                 if gv.sd["idd"]:  # If individual duration per station.
                     duration = p["duration_sec"][sid]
@@ -63,7 +66,7 @@ def run_program(pid):
             duration = round(duration)  # convert to int
             if (
                 p["station_mask"][b]
-                & 1 << s  # if this station is scheduled in this program
+                & (1 << s)  # if this station is scheduled in this program
                 and duration  # station has a duration
             ):
                 next_stop = next_start + duration

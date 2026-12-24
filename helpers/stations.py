@@ -63,7 +63,7 @@ def schedule_stations(stations) -> None:
                 ):  # if station has no duration or was halted by stop_stations()
                     continue  # skip
                 if (
-                    not rain or gv.sd["ir"][b] & 1 << s
+                    not rain or gv.sd["ir"][b] & (1 << s)
                 ):  # if no rain or station ignores rain
                     if accumulate_time >= stop_s:  # is later than run time of station
                         gv.rs[sid] = [0, 0, 0, 0]
@@ -90,7 +90,7 @@ def schedule_stations(stations) -> None:
                         report_station_scheduled(sid + 1)  # station number
                         gv.sd["bsy"] = 1
                 else:  # if rain and station does not ignore, clear station  # TODO verify if appropriate
-                    gv.sbits[b] &= ~1 << s  # turn off station sbit
+                    gv.sbits[b] &= ~(1 << s)  # turn off station sbit
                     gv.rs[sid] = [0, 0, 0, 0]
                 # update gv.ps for display
                 gv.ps[sid] = [gv.rs[sid][3], gv.rs[sid][2]]
@@ -100,14 +100,14 @@ def schedule_stations(stations) -> None:
             for s in range(8):
                 sid = b * 8 + s  # station index
                 start_s, stop_s, duration, pnum = gv.rs[sid]
-                if not stations[b] & 1 << s:
+                if not stations[b] & (1 << s):
                     continue  # skip stations not in prog # or already running
                 if (
                     not duration or gv.halted[sid]
                 ):  # if station has no duration or was halted by stop_stations()
                     continue  # skip
                 if (
-                    not rain or gv.sd["ir"][b] & 1 << s
+                    not rain or gv.sd["ir"][b] & (1 << s)
                 ):  # if no rain or station ignores rain
                     if (
                         gv.now > start_s and gv.now < stop_s
@@ -121,7 +121,7 @@ def schedule_stations(stations) -> None:
                     report_station_scheduled(sid + 1)
                     gv.sd["bsy"] = 1
                 else:  # if rain and station does not ignore, clear station  # TODO verify if appropriate
-                    gv.sbits[b] &= ~1 << s  # turn off station sbit
+                    gv.sbits[b] &= ~(1 << s)  # turn off station sbit
                     gv.rs[sid] = [0, 0, 0, 0]
                 # update gv.ps for display
                 gv.ps[sid] = [gv.rs[sid][3], gv.rs[sid][2]]
@@ -171,7 +171,7 @@ def station_stop_on_rain(b: int, s: int) -> bool:
         or (
             gv.sd["urs"] and gv.sd["rs"]  # rain delay or
         )
-        and not gv.sd["ir"][b] & 1 << s  # station ignore rain
+        and not gv.sd["ir"][b] & (1 << s)  # station ignore rain
     )
 
 
@@ -258,7 +258,7 @@ def stations_start(stations: list) -> None:
             or (mas_is_on and start_s >= mas_stop_s - mton)
         ):  # Activate station
             gv.srvals[sid] = 1
-            gv.sbits[b] |= 1 << s
+            gv.sbits[b] |= (1 << s)
             update_output = True
             report_station_start(sid + 1)
 
