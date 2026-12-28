@@ -800,11 +800,11 @@ class handle_requests(object):
                 if "preempt" in data and data["preempt"] == 0:
                     pre = 0                 
                 if "ro" in data: 
-                    list = data["ro"]                   
+                    ro_list = data["ro"]                   
                 elif "run once" in data:
-                    list = data["run_once"]
+                    ro_list = data["run_once"]
                 # gv.rovals = [0] * gv.sd["nst"]  # clear gv.rovals           
-                for s in list:
+                for s in ro_list:
                     ident = s[0]
                     try:
                         if isinstance(ident, int):
