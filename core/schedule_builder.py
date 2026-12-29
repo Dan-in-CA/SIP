@@ -405,7 +405,7 @@ def _prog_sched_on_program_deleted_all(name: str) -> None:
     Re-schedule on all program deleted.
     """
     _prog_station_sched_stop()
-    _prog_and_station_sched_remove_running_program()
+    _prog_sched_remove_program()
     _report_program_schedule_change()
 
 
@@ -648,7 +648,7 @@ def _prog_sched_remove_program(pid: int | None = None) -> None:
                 del _prog_sched_list[index]
 
         for index in range(len(_station_sched_list) - 1, -1, -1):
-            if _station_sched_list[index][3] == pid:
+            if _station_sched_list[index][3] == pid + 1:  # station list holds pnum
                 del _station_sched_list[index]
 
 
@@ -666,7 +666,7 @@ def _prog_sched_add_program(pid: int | None = None, start_s: int | None = None) 
     _prog_sched_remove_program(pid)  # Remove existing before adding
 
     with _prog_station_sched_lock:
-        for l_pid in [pid] if pid else range(len(gv.pd)):
+        for l_pid in [pid] if pid is not None else range(len(gv.pd)):
             # add new schedules
             _prog_sched_list.extend(_prog_data_to_prog_sched(l_pid, start_s))
 
@@ -704,7 +704,7 @@ def _prog_sched_to_station_sched(p_sched: list, from_s: int) -> list:
     """
     p_start, p_stop, pid, cycle = p_sched
 
-    if pid < 0 or pid > len(gv.pd):
+    if pid < 0 or pid >= len(gv.pd):
         return []  # Invalid program index
 
     p = gv.pd[pid]  # get program data
