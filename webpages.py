@@ -591,15 +591,17 @@ class change_program(ProtectedPage):
                 gv.pnames[pid] = cp["name"]
 
             # Check if program enable was toggled
-            if cp["enabled"] != gv.pd[pid]["enabled"]:  # if changed
-                report_program_toggle(pid, state = bool(cp["enabled"]))
+            p_toggled = cp["enabled"] != gv.pd[pid]["enabled"]
 
             # Check for other change(s) excluding "enabled"
             ignore_key = "enabled"
             p_changed = {k: v for k, v in gv.pd[pid].items() if k != ignore_key} != \
                     {k: v for k, v in cp.items() if k != ignore_key}
-            
-            gv.pd[pid] = cp  # replace program
+
+            gv.pd[pid] = cp  # replace program before report: the scheduler reads gv.pd
+
+            if p_toggled:
+                report_program_toggle(pid, state = bool(cp["enabled"]))
 
             if p_changed:
                 report_program_change(pid)
@@ -615,17 +617,17 @@ class delete_program(ProtectedPage):
         qdict = web.input()
         pid = int(qdict["pid"])
 
-        # stop stations and report before delete then save
-        if pid == "-1": # delete all programs
+        # stop stations and delete before report: the scheduler rebuilds its lists from gv.pd
+        if pid == -1: # delete all programs
             stations_stop()
-            report_program_deleted_all()
             del gv.pd[:]
             del gv.pnames[:]
+            report_program_deleted_all()
         else:  # single program deleted
             stations_stop() # multiple program pid could have changed - forced to stop all stations
-            report_program_deleted(pid)
             del gv.pd[pid]
             del gv.pnames[pid]
+            report_program_deleted(pid)
 
         jsave(gv.pd, "programData")
         raise web.seeother("/vp")
